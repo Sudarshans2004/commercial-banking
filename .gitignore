@@ -1,0 +1,13 @@
+# IntelliJ IDEA
+.idea/
+*.iml
+
+# Environment files
+.env
+.env.*
+
+# Allow the example environment file
+!.env.example
+
+# Maven build files
+target/

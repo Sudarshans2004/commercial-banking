@@ -1,0 +1,33 @@
+name: Foundation
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      DB_PASSWORD: disposable-runtime
+      DB_OWNER_PASSWORD: disposable-owner
+      DB_URL: jdbc:postgresql://127.0.0.1:5432/banking_dev
+      DB_USER: banking_app
+      DB_MIGRATION_USER: banking_owner
+      SPRING_PROFILES_ACTIVE: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - run: docker compose up -d --wait
+      - run: mvn --batch-mode --no-transfer-progress clean verify
+      - name: Verify runtime schema privileges
+        run: |
+          rights=$(docker compose exec -T postgres psql -U banking_owner -d banking_dev -Atc "SELECT has_schema_privilege('banking_app','public','CREATE') OR has_database_privilege('banking_app','banking_dev','CREATE,TEMP')")
+          test "$rights" = f
+      - uses: actions/upload-artifact@v4
+        with:
+          name: application
+          path: target/*.jar
+      - if: always()
+        run: docker compose down -v
