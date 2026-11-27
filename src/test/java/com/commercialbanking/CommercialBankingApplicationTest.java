@@ -10,7 +10,10 @@ class CommercialBankingApplicationTest {
     @Test
     void startsApplicationContext() {
         try (ConfigurableApplicationContext context =
-                     SpringApplication.run(CommercialBankingApplication.class)) {
+                     SpringApplication.run(
+                             CommercialBankingApplication.class,
+                             "--server.port=0"
+                     )) {
             assertTrue(context.isActive());
             assertTrue(context.getBeansOfType(CommercialBankingApplication.class).size() == 1);
         }
