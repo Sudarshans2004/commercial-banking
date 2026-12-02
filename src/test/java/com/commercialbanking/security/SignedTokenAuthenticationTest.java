@@ -27,6 +27,14 @@ import java.util.Date;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.verifyNoInteractions;
+import org.springframework.security.authentication.AuthenticationServiceException;
+
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.times;
 
 class SignedTokenAuthenticationTest {
 
@@ -39,8 +47,13 @@ class SignedTokenAuthenticationTest {
     private String companyIssuer;
     private JwtIssuerAuthenticationManagerResolver resolver;
 
+    private final SessionStatusVerifier sessionStatusVerifier =
+            mock(SessionStatusVerifier.class);
+
+
     @BeforeEach
     void setUp() throws Exception {
+
         bankKey = new RSAKeyGenerator(2048)
                 .keyID("bank-test-key")
                 .generate();
@@ -64,11 +77,16 @@ class SignedTokenAuthenticationTest {
         registerIssuer("/realms/company", companyIssuer, companyKey);
 
         server.start();
+        when(sessionStatusVerifier.verify(
+                anyString(),
+                anyString()
+        )).thenReturn(SessionStatus.ACTIVE);
 
         resolver = new FoundationSecurity().trustedIssuers(
                 bankIssuer,
                 companyIssuer,
-                API_AUDIENCE
+                API_AUDIENCE,
+                sessionStatusVerifier
         );
     }
 
@@ -116,6 +134,7 @@ class SignedTokenAuthenticationTest {
                 InvalidBearerTokenException.class,
                 () -> authenticate(token)
         );
+        verifyNoInteractions(sessionStatusVerifier);
     }
 
     @Test
@@ -146,6 +165,7 @@ class SignedTokenAuthenticationTest {
                 InvalidBearerTokenException.class,
                 () -> authenticate(token)
         );
+        verifyNoInteractions(sessionStatusVerifier);
     }
 
     private Authentication authenticate(String token) {
@@ -247,6 +267,7 @@ class SignedTokenAuthenticationTest {
                 InvalidBearerTokenException.class,
                 () -> authenticate(token)
         );
+        verifyNoInteractions(sessionStatusVerifier);
     }
 
     @Test
@@ -263,5 +284,128 @@ class SignedTokenAuthenticationTest {
                 InvalidBearerTokenException.class,
                 () -> authenticate(token)
         );
+        verifyNoInteractions(sessionStatusVerifier);
+    }
+    /**
+     * Verifies that a cryptographically valid bank staff JWT
+     * is rejected when its associated session has been revoked.
+     */
+    @Test
+    void rejectsValidBankTokenWithRevokedSession()
+            throws Exception {
+
+        String token = signedToken(
+                bankIssuer,
+                API_AUDIENCE,
+                bankKey,
+                Instant.now().plusSeconds(300)
+        );
+
+        when(sessionStatusVerifier.verify(bankIssuer, token))
+                .thenReturn(SessionStatus.INACTIVE);
+
+        assertThrows(
+                InvalidBearerTokenException.class,
+                () -> authenticate(token)
+        );
+
+        verify(sessionStatusVerifier)
+                .verify(bankIssuer, token);
+    }
+    /**
+     * Verifies that company users cannot reuse valid JWTs
+     * associated with inactive or revoked identity sessions.
+     */
+    @Test
+    void rejectsValidCompanyTokenWithRevokedSession()
+            throws Exception {
+
+        String token = signedToken(
+                companyIssuer,
+                API_AUDIENCE,
+                companyKey,
+                Instant.now().plusSeconds(300)
+        );
+
+        when(sessionStatusVerifier.verify(companyIssuer, token))
+                .thenReturn(SessionStatus.INACTIVE);
+
+        assertThrows(
+                InvalidBearerTokenException.class,
+                () -> authenticate(token)
+        );
+
+        verify(sessionStatusVerifier)
+                .verify(companyIssuer, token);
+    }
+    /**
+     * Verifies fail-closed authentication when the identity
+     * provider cannot confirm the current session status.
+     *
+     * A valid JWT alone is insufficient to grant access.
+     */
+    @Test
+    void rejectsValidTokenWhenSessionVerifierIsUnavailable()
+            throws Exception {
+
+        String token = signedToken(
+                companyIssuer,
+                API_AUDIENCE,
+                companyKey,
+                Instant.now().plusSeconds(300)
+        );
+
+        when(sessionStatusVerifier.verify(companyIssuer, token))
+                .thenReturn(SessionStatus.UNAVAILABLE);
+
+        assertThrows(
+                AuthenticationServiceException.class,
+                () -> authenticate(token)
+        );
+
+        verify(sessionStatusVerifier)
+                .verify(companyIssuer, token);
+    }
+    /**
+     * Verifies that session status is checked again on each
+     * authentication attempt, even when the same valid JWT
+     * was successfully authenticated earlier.
+     *
+     * Prevents stale authentication decisions from allowing
+     * continued access after session revocation.
+     */
+    @Test
+    void rejectsPreviouslyAcceptedTokenAfterSessionRevocation()
+            throws Exception {
+
+        String token = signedToken(
+                companyIssuer,
+                API_AUDIENCE,
+                companyKey,
+                Instant.now().plusSeconds(300)
+        );
+
+        // Simulate an active session followed by revocation.
+        when(sessionStatusVerifier.verify(companyIssuer, token))
+                .thenReturn(
+                        SessionStatus.ACTIVE,
+                        SessionStatus.INACTIVE
+                );
+
+        // First authentication attempt must succeed.
+        Authentication firstResult = authenticate(token);
+
+        assertTrue(firstResult.isAuthenticated());
+
+        // Second attempt uses exactly the same JWT.
+        // Authentication must now fail.
+        assertThrows(
+                InvalidBearerTokenException.class,
+                () -> authenticate(token)
+        );
+
+        // Prove that session verification occurred twice.
+        verify(sessionStatusVerifier, times(2))
+                .verify(companyIssuer, token);
     }
 }
