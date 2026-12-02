@@ -12,16 +12,24 @@ import org.springframework.security.oauth2.jwt.JwtAudienceValidator;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
+
 class FoundationSecurityTest {
 
     @Test
     void rejectsMalformedBearerToken() {
-        FoundationSecurity configuration = new FoundationSecurity();
+        FoundationSecurity configuration =
+                new FoundationSecurity();
+
+        SessionStatusVerifier sessionStatusVerifier =
+                mock(SessionStatusVerifier.class);
 
         var resolver = configuration.trustedIssuers(
                 "https://identity.example/bank-staff",
                 "https://identity.example/company",
-                "commercial-banking-api"
+                "commercial-banking-api",
+                sessionStatusVerifier
         );
 
         var authenticationManager =
@@ -34,16 +42,20 @@ class FoundationSecurityTest {
                 InvalidBearerTokenException.class,
                 () -> authenticationManager.authenticate(authentication)
         );
+
+        verifyNoInteractions(sessionStatusVerifier);
     }
 
     @Test
     void rejectsTokenFromMasterRealm() {
         FoundationSecurity configuration = new FoundationSecurity();
+        SessionStatusVerifier sessionStatusVerifier =
+                mock(SessionStatusVerifier.class);
 
         var resolver = configuration.trustedIssuers(
                 "https://identity.example/bank-staff",
                 "https://identity.example/company",
-                "commercial-banking-api"
+                "commercial-banking-api",sessionStatusVerifier
         );
         String header = Base64.getUrlEncoder()
                 .withoutPadding()
@@ -73,6 +85,7 @@ class FoundationSecurityTest {
                 InvalidBearerTokenException.class,
                 () -> authenticationManager.authenticate(authentication)
         );
+        verifyNoInteractions(sessionStatusVerifier);
     }
     @Test
     void acceptsRequiredAudienceAmongMultipleAudiences() {
@@ -102,6 +115,7 @@ class FoundationSecurityTest {
 
     @Test
     void rejectsMissingAudience() {
+
         var validator = new JwtAudienceValidator("commercial-banking-api");
 
         Jwt jwt = Jwt.withTokenValue("test-token")
