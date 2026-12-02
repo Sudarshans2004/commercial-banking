@@ -16,14 +16,50 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.oauth2.server.resource.authentication.JwtIssuerAuthenticationManagerResolver;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import com.commercialbanking.common.web.ApiErrorResponseWriter;
+
+import org.springframework.security.config.ObjectPostProcessor;
+
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
+
+import org.springframework.security.web.authentication.AuthenticationEntryPointFailureHandler;
+import org.springframework.http.HttpMethod;
+
+import tools.jackson.databind.json.JsonMapper;
 @Configuration(proxyBeanMethods = false)
 class FoundationSecurity {
+
+    @Bean
+    ApiErrorResponseWriter apiErrorResponseWriter(
+            JsonMapper jsonMapper) {
+
+        return new ApiErrorResponseWriter(jsonMapper);
+    }
+
+    @Bean
+    SecurityAuthenticationEntryPoint securityAuthenticationEntryPoint(
+            ApiErrorResponseWriter responseWriter) {
+
+        return new SecurityAuthenticationEntryPoint(
+                responseWriter
+        );
+    }
+
+    @Bean
+    SecurityAccessDeniedHandler securityAccessDeniedHandler(
+            ApiErrorResponseWriter responseWriter) {
+
+        return new SecurityAccessDeniedHandler(
+                responseWriter
+        );
+    }
+
 
     @Bean
     JwtIssuerAuthenticationManagerResolver trustedIssuers(
             @Value("${app.identity.bank-staff.issuer-uri}") String bankIssuer,
             @Value("${app.identity.company.issuer-uri}") String companyIssuer,
-            @Value("${app.identity.audience}") String audience) {
+            @Value("${app.identity.audience}") String audience,SessionStatusVerifier sessionStatusVerifier) {
 
         Set<String> allowedIssuers = Set.of(bankIssuer, companyIssuer);
 
@@ -39,7 +75,7 @@ class FoundationSecurity {
                     issuer,
                     trustedIssuer -> createAuthenticationManager(
                             trustedIssuer,
-                            audience
+                            audience,sessionStatusVerifier
                     )
             );
         });
@@ -47,7 +83,8 @@ class FoundationSecurity {
 
     private AuthenticationManager createAuthenticationManager(
             String issuer,
-            String audience) {
+            String audience,
+            SessionStatusVerifier sessionStatusVerifier)  {
 
         NimbusJwtDecoder decoder = NimbusJwtDecoder
                 .withIssuerLocation(issuer)
@@ -64,26 +101,76 @@ class FoundationSecurity {
         JwtAuthenticationProvider provider =
                 new JwtAuthenticationProvider(decoder);
 
-        return provider::authenticate;
+        return new SessionAwareAuthenticationManager(
+                provider::authenticate,
+                sessionStatusVerifier
+        );
     }
 
     @Bean
     SecurityFilterChain foundationEndpoints(
             HttpSecurity http,
-            JwtIssuerAuthenticationManagerResolver trustedIssuers) throws Exception {
+            JwtIssuerAuthenticationManagerResolver trustedIssuers,
+            SecurityAuthenticationEntryPoint authenticationEntryPoint,
+            SecurityAccessDeniedHandler accessDeniedHandler) throws Exception {
+            http.exceptionHandling(exceptions -> exceptions
+                    .authenticationEntryPoint(authenticationEntryPoint)
+                    .accessDeniedHandler(accessDeniedHandler)
+            );
 
         return http
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session
                         .sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+
+                .exceptionHandling(exceptions -> exceptions
+                        .authenticationEntryPoint(authenticationEntryPoint)
+                        .accessDeniedHandler(accessDeniedHandler))
+
                 .oauth2ResourceServer(resourceServer -> resourceServer
-                        .authenticationManagerResolver(trustedIssuers))
+
+                        .authenticationManagerResolver(trustedIssuers)
+
+                        .authenticationEntryPoint(authenticationEntryPoint)
+
+                        .accessDeniedHandler(accessDeniedHandler)
+
+                        .withObjectPostProcessor(
+                                new ObjectPostProcessor<BearerTokenAuthenticationFilter>() {
+
+                                    @Override
+                                    public <O extends BearerTokenAuthenticationFilter>
+                                    O postProcess(O filter) {
+
+                                        AuthenticationEntryPointFailureHandler
+                                                failureHandler =
+                                                new AuthenticationEntryPointFailureHandler(
+                                                        authenticationEntryPoint
+                                                );
+
+                                        failureHandler
+                                                .setRethrowAuthenticationServiceException(false);
+
+                                        filter.setAuthenticationFailureHandler(
+                                                failureHandler
+                                        );
+
+                                        return filter;
+                                    }
+                                }
+                        )
+                )
+
                 .authorizeHttpRequests(access -> access
                         .requestMatchers(
                                 "/actuator/health",
                                 "/actuator/health/liveness",
                                 "/actuator/health/readiness"
                         ).permitAll()
+                        .requestMatchers(
+                                HttpMethod.DELETE,
+                                "/api/v1/auth/session"
+                        ).authenticated()
                         .anyRequest().denyAll())
                 .build();
     }
