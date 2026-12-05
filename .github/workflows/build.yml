@@ -8,7 +8,7 @@ jobs:
     env:
       DB_PASSWORD: disposable-runtime
       DB_OWNER_PASSWORD: disposable-owner
-      DB_URL: jdbc:postgresql://127.0.0.1:5432/banking_dev
+      DB_URL: jdbc:postgresql://127.0.0.1:5433/banking_dev
       DB_USER: banking_app
       DB_MIGRATION_USER: banking_owner
       SPRING_PROFILES_ACTIVE: test
