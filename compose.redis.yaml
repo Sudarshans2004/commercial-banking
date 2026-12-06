@@ -1,0 +1,32 @@
+services:
+  redis:
+    image: redis:8.2.11-bookworm
+
+    ports:
+      - "127.0.0.1:6379:6379"
+
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+
+    command:
+      - sh
+      - -ec
+      - |
+        exec docker-entrypoint.sh redis-server \
+          --appendonly yes \
+          --appendfsync everysec \
+          --maxmemory-policy noeviction \
+          --protected-mode yes \
+          --requirepass "$$REDIS_PASSWORD"
+
+    volumes:
+      - redisdata:/data
+
+    healthcheck:
+      test: 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -qx PONG'
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  redisdata:

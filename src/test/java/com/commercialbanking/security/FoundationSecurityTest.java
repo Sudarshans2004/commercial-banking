@@ -29,7 +29,9 @@ class FoundationSecurityTest {
                 "https://identity.example/bank-staff",
                 "https://identity.example/company",
                 "commercial-banking-api",
-                sessionStatusVerifier
+                sessionStatusVerifier,
+                false,
+                null
         );
 
         var authenticationManager =
@@ -55,7 +57,9 @@ class FoundationSecurityTest {
         var resolver = configuration.trustedIssuers(
                 "https://identity.example/bank-staff",
                 "https://identity.example/company",
-                "commercial-banking-api",sessionStatusVerifier
+                "commercial-banking-api",sessionStatusVerifier,
+                false,
+                null
         );
         String header = Base64.getUrlEncoder()
                 .withoutPadding()

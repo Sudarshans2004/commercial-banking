@@ -86,7 +86,9 @@ class SignedTokenAuthenticationTest {
                 bankIssuer,
                 companyIssuer,
                 API_AUDIENCE,
-                sessionStatusVerifier
+                sessionStatusVerifier,
+                false,
+                null
         );
     }
 
