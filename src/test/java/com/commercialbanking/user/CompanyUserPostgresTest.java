@@ -60,12 +60,34 @@ class CompanyUserPostgresTest {
         });
         try (var context = (ServletWebServerApplicationContext) app.run(
                 "--server.port=0",
+
+                // Use isolated test identity provider configuration.
+                "--spring.profiles.active=test",
+
+                // Connect to the dedicated D2.1 PostgreSQL database.
                 "--spring.datasource.url=" + url,
                 "--spring.datasource.username=banking_app",
-                "--spring.datasource.password=" + System.getenv("D21_TEST_DB_PASSWORD"),
-                "--spring.flyway.enabled=true", "--spring.flyway.url=" + url,
+                "--spring.datasource.password="
+                        + System.getenv("D21_TEST_DB_PASSWORD"),
+
+                // Override the default H2 test configuration.
+                "--spring.datasource.driver-class-name=org.postgresql.Driver",
+                "--spring.jpa.properties.hibernate.dialect="
+                        + "org.hibernate.dialect.PostgreSQLDialect",
+
+                // Validate the existing schema without modifying it.
+                "--spring.jpa.hibernate.ddl-auto=validate",
+
+                // Flyway remains responsible for schema management.
+                "--spring.flyway.enabled=true",
+                "--spring.flyway.url=" + url,
                 "--spring.flyway.user=" + owner,
-                "--spring.flyway.password=" + ownerPassword)) {
+                "--spring.flyway.password=" + ownerPassword,
+                "--spring.flyway.clean-disabled=true",
+
+                // Keep test sessions separate from development sessions.
+                "--spring.data.redis.database=1"
+        )) {
 
             UUID bank = UUID.randomUUID();
             UUID company = UUID.randomUUID();
@@ -147,17 +169,36 @@ class CompanyUserPostgresTest {
         var app = new SpringApplication(
                 CommercialBankingApplication.class);
 
-        try (var context =
-                     (ServletWebServerApplicationContext) app.run(
-                             "--server.port=0",
-                             "--spring.datasource.url=" + url,
-                             "--spring.datasource.username=banking_app",
-                             "--spring.datasource.password="
-                                     + System.getenv("D21_TEST_DB_PASSWORD"),
-                             "--spring.flyway.enabled=true",
-                             "--spring.flyway.url=" + url,
-                             "--spring.flyway.user=" + owner,
-                             "--spring.flyway.password=" + ownerPassword)) {
+        try (var context = (ServletWebServerApplicationContext) app.run(
+                "--server.port=0",
+
+                // Use isolated test identity provider configuration.
+                "--spring.profiles.active=test",
+
+                // Connect to the dedicated D2.1 PostgreSQL database.
+                "--spring.datasource.url=" + url,
+                "--spring.datasource.username=banking_app",
+                "--spring.datasource.password="
+                        + System.getenv("D21_TEST_DB_PASSWORD"),
+
+                // Override the default H2 test configuration.
+                "--spring.datasource.driver-class-name=org.postgresql.Driver",
+                "--spring.jpa.properties.hibernate.dialect="
+                        + "org.hibernate.dialect.PostgreSQLDialect",
+
+                // Validate the existing schema without modifying it.
+                "--spring.jpa.hibernate.ddl-auto=validate",
+
+                // Flyway remains responsible for schema management.
+                "--spring.flyway.enabled=true",
+                "--spring.flyway.url=" + url,
+                "--spring.flyway.user=" + owner,
+                "--spring.flyway.password=" + ownerPassword,
+                "--spring.flyway.clean-disabled=true",
+
+                // Keep test sessions separate from development sessions.
+                "--spring.data.redis.database=1"
+        )) {
 
             UUID bank = UUID.randomUUID();
             UUID company = UUID.randomUUID();

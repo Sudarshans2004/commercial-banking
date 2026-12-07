@@ -1,0 +1,25 @@
+services:
+  postgres:
+    image: postgres:18.7
+
+    ports:
+      - "127.0.0.1:5434:5432"
+
+    environment:
+      POSTGRES_DB: banking_test
+      POSTGRES_USER: banking_owner
+      POSTGRES_PASSWORD: ${IT_DB_OWNER_PASSWORD:?set IT_DB_OWNER_PASSWORD}
+      DB_PASSWORD: ${IT_DB_PASSWORD:?set IT_DB_PASSWORD}
+
+    volumes:
+      - integration_pgdata:/var/lib/postgresql
+      - ./dev/init-integration.sh:/docker-entrypoint-initdb.d/10-runtime.sh:ro
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U banking_owner -d banking_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  integration_pgdata:

@@ -113,10 +113,93 @@ Expected HTTP results:
 JWT validation checks signature, issuer, timestamps, audience,
 and an AMR array containing both pwd and otp.
 
-All business endpoints remain denied by default.
+Explicitly authorized business endpoints are accessible after
+authentication, session verification and application-level
+authorization. All other endpoints remain denied by default.
 Application roles, membership and entitlements are separate work.
 
 AMR max age controls claim inclusion when Keycloak issues tokens.
 The backend does not independently enforce MFA age on an issued token.
 
 Pulling Git changes does not transfer local Keycloak configuration or users.
+
+## Session Management and Secure Logout
+
+### Keycloak service-account configuration
+
+Configure the session-management client in the appropriate identity realm.
+
+- Client ID: banking-session-management
+- Client authentication: Enabled
+- Service accounts roles: Enabled
+- Standard flow: Disabled
+- Direct access grants: Disabled
+- Client credentials: Externalized through environment variables
+
+### Required local development permission
+
+For the bank-staff realm:
+
+1. Open Clients → banking-session-management.
+2. Open Service accounts roles.
+3. Select Assign role.
+4. Select Client roles.
+5. Locate the realm-management client role manage-users.
+6. Assign the role.
+7. Obtain a new service-account token and verify the effective role.
+
+Do not assign realm-admin or grant administrative permissions to ordinary banking users.
+
+The manage-users permission was required for successful session termination in the tested local development environment. This permission is broader than session termination and requires production least-privilege review.
+
+### Environment variables
+
+Bank Staff realm:
+
+- BANK_STAFF_SESSION_MANAGEMENT_CLIENT_SECRET
+- BANK_STAFF_INTROSPECTION_CLIENT_SECRET
+
+Company realm:
+
+- COMPANY_SESSION_MANAGEMENT_CLIENT_SECRET
+- COMPANY_INTROSPECTION_CLIENT_SECRET
+
+Never commit actual client secrets to version control.
+
+### Logout endpoint
+
+DELETE /api/v1/auth/session
+
+The endpoint requires an authenticated access token from a trusted identity realm.
+
+### Live verification
+
+1. Obtain a valid access token through password and OTP authentication.
+2. Access a protected endpoint and verify HTTP 200.
+3. Disable automatic token refresh.
+4. Execute DELETE /api/v1/auth/session and verify HTTP 204.
+5. Replay the original unexpired access token against the protected endpoint.
+6. Verify HTTP 401 with no protected data.
+
+### Verification results — 7 December 2026
+
+- Protected Account Product API: HTTP 200.
+- Initial logout attempt: HTTP 503.
+- Assigned realm-management manage-users to the Bank Staff session-management service account.
+- Subsequent logout attempt: HTTP 204.
+- Subsequent protected API request: HTTP 401.
+
+The equivalent Company realm configuration requires separate verification.
+
+The equivalent Company realm configuration requires separate verification.
+
+### Remaining security verification
+
+- Fresh MFA login after logout creates a distinct session.
+- Maximum 15-minute idle timeout.
+- Maximum 8-hour absolute timeout.
+- Immediate access withdrawal after committed suspension.
+- Identity-provider outage handling.
+- Production least-privilege service-account configuration.
+
+Requirement references: FR-040, BR-040, AT-040 and NFR-002.

@@ -361,14 +361,32 @@ class CompanyUserCreationPostgresTest {
         context = app.run(
                 "--server.port=0",
                 "--spring.profiles.active=test",
+
+                // Connect exclusively to the dedicated PostgreSQL
+                // integration database using the runtime role.
                 "--spring.datasource.url=" + url,
                 "--spring.datasource.username=banking_app",
                 "--spring.datasource.password="
                         + System.getenv("D22_TEST_DB_PASSWORD"),
+
+                // Override the default H2 test configuration.
+                "--spring.datasource.driver-class-name=org.postgresql.Driver",
+                "--spring.jpa.properties.hibernate.dialect="
+                        + "org.hibernate.dialect.PostgreSQLDialect",
+
+                // Hibernate must validate the Flyway-managed schema.
+                // It must never create or drop integration tables.
+                "--spring.jpa.hibernate.ddl-auto=validate",
+
+                // Keep Flyway responsible for database schema management.
                 "--spring.flyway.enabled=true",
                 "--spring.flyway.url=" + url,
                 "--spring.flyway.user=" + user,
-                "--spring.flyway.password=" + password
+                "--spring.flyway.password=" + password,
+                "--spring.flyway.clean-disabled=true",
+
+                // Isolate tests from development Redis sessions.
+                "--spring.data.redis.database=1"
         );
 
         // Obtain the actual application DataSource.

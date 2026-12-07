@@ -23,6 +23,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 
 class RedisSessionValidationIT {
 
@@ -95,8 +96,18 @@ class RedisSessionValidationIT {
     private final ApplicationContextRunner contextRunner =
             new ApplicationContextRunner()
                     .withPropertyValues(
-                            "spring.profiles.active=dev",
-                            "spring.config.location=classpath:/application.properties"
+                            // Use isolated test configuration.
+                            "spring.profiles.active=test",
+                            "spring.config.location=classpath:/application.properties",
+
+                            // Use the configured Redis test connection.
+                            "spring.data.redis.host=${REDIS_TEST_HOST:127.0.0.1}",
+                            "spring.data.redis.port=${REDIS_TEST_PORT:6380}",
+                            "spring.data.redis.password=${REDIS_TEST_PASSWORD}",
+
+                            // Prevent session validation tests from modifying
+                            // development banking sessions.
+                            "spring.data.redis.database=1"
                     )
                     .withInitializer(
                             new ConfigDataApplicationContextInitializer()
@@ -1539,6 +1550,12 @@ class RedisSessionValidationIT {
         contextRunner.run(context -> {
 
             assertThat(context).hasNotFailed();
+            // Verify Redis database isolation before
+            // performing any session validation operations.
+            assertThat(
+                    context.getBean(LettuceConnectionFactory.class)
+                            .getDatabase()
+            ).isEqualTo(1);
 
             StringRedisTemplate redis =
                     context.getBean(StringRedisTemplate.class);
