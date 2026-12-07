@@ -1,0 +1,216 @@
+package com.commercialbanking.audit.infrastructure.persistence;
+
+import com.commercialbanking.audit.api.AccountTypeCreatedAudit;
+import com.commercialbanking.audit.api.AccountTypeMaintainedAudit;
+
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.UUID;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+
+/**
+ * Append-only persistence repository for audit evidence.
+ *
+ * Uses parameterized PostgreSQL statements and explicitly
+ * selected JSONB attributes.
+ *
+ * Does not expose update or delete operations.
+ *
+ * Related requirements: FR-038, BR-038 and NFR-009.
+ */
+@Repository
+public class AuditLogRepository {
+
+    private static final String INSERT_PRODUCT_CREATED = """
+            INSERT INTO public.audit_log (
+                id,
+                bank_id,
+                company_id,
+                actor_ref,
+                event_at,
+                action,
+                target_type,
+                target_ref,
+                outcome,
+                reason,
+                correlation_id,
+                hold_ref,
+                before_state,
+                after_state
+            )
+            VALUES (
+                ?,
+                ?,
+                NULL,
+                ?,
+                ?,
+                'ACCOUNT_TYPE.CREATE',
+                'ACCOUNT_TYPE',
+                ?,
+                'SUCCESS',
+                ?,
+                ?,
+                NULL,
+                NULL,
+                jsonb_build_object(
+                    'productCode', CAST(? AS text),
+                    'family', CAST(? AS text),
+                    'displayName', CAST(? AS text),
+                    'interestBearing', CAST(? AS boolean),
+                    'status', CAST('ACTIVE' AS text),
+                    'version', CAST(? AS bigint)
+                )
+            )
+            """;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    /**
+     * Creates the audit persistence repository using
+     * the application's configured DataSource.
+     *
+     * @param jdbcTemplate Spring-managed JDBC operations
+     */
+    public AuditLogRepository(JdbcTemplate jdbcTemplate) {
+
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    /**
+     * Inserts an immutable success audit record for
+     * account product creation.
+     *
+     * The before-state and company scope are absent because
+     * this operation creates a new bank-owned catalog record.
+     *
+     * Database exceptions are deliberately allowed to
+     * propagate to the enclosing business transaction.
+     *
+     * @param auditId generated audit event identifier
+     * @param event validated account product creation event
+     */
+    public void insertProductCreated(
+            UUID auditId,
+            AccountTypeCreatedAudit event
+    ) {
+
+        int insertedRows = jdbcTemplate.update(
+                INSERT_PRODUCT_CREATED,
+
+                auditId,
+                event.bankId(),
+                event.actorRef(),
+                event.eventAt().atOffset(ZoneOffset.UTC),
+                event.productId().toString(),
+                event.reason(),
+                event.correlationId(),
+                event.productCode(),
+                event.family(),
+                event.displayName(),
+                event.interestBearing(),
+                event.version()
+        );
+
+        // An audit operation must insert exactly one record.
+        if (insertedRows != 1) {
+
+            throw new IllegalStateException(
+                    "Unable to append product creation audit"
+            );
+        }
+    }
+    /**
+     * Inserts append-only audit evidence for product
+     * metadata maintenance or retirement.
+     *
+     * Both JSONB snapshots are constructed from allowlisted
+     * fields using parameterized SQL.
+     *
+     * @param auditId generated audit event identity
+     * @param event validated immutable maintenance event
+     */
+    public void insertProductMaintained(
+            UUID auditId,
+            AccountTypeMaintainedAudit event
+    ) {
+
+        int insertedRows = jdbcTemplate.update(
+                """
+                INSERT INTO public.audit_log (
+                    id,
+                    bank_id,
+                    company_id,
+                    actor_ref,
+                    event_at,
+                    action,
+                    target_type,
+                    target_ref,
+                    outcome,
+                    reason,
+                    correlation_id,
+                    hold_ref,
+                    before_state,
+                    after_state
+                )
+                VALUES (
+                    ?,
+                    ?,
+                    NULL,
+                    ?,
+                    ?,
+                    ?,
+                    'ACCOUNT_TYPE',
+                    ?,
+                    'SUCCESS',
+                    ?,
+                    ?,
+                    NULL,
+                    jsonb_build_object(
+                        'displayName', CAST(? AS text),
+                        'status', CAST(? AS text),
+                        'version', CAST(? AS bigint)
+                    ),
+                    jsonb_build_object(
+                        'displayName', CAST(? AS text),
+                        'status', CAST(? AS text),
+                        'version', CAST(? AS bigint)
+                    )
+                )
+                """,
+                auditId,
+                event.bankId(),
+                event.actorRef(),
+
+                OffsetDateTime.ofInstant(
+                        event.eventAt(),
+                        ZoneOffset.UTC
+                ),
+
+                event.action(),
+                event.productId().toString(),
+                event.reason(),
+                event.correlationId(),
+
+                // Previous persisted product state.
+                event.before().displayName(),
+                event.before().status(),
+                event.before().version(),
+
+                // Resulting persisted product state.
+                event.after().displayName(),
+                event.after().status(),
+                event.after().version()
+        );
+
+        // Failure to append exactly one audit record must
+        // prevent the associated mutation from committing.
+        if (insertedRows != 1) {
+
+            throw new IllegalStateException(
+                    "Product maintenance audit insertion failed"
+            );
+        }
+    }
+}
