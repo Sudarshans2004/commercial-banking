@@ -9,11 +9,11 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import com.commercialbanking.common.web.CorrelationIdFilter;
 
 @RestController
 @RequestMapping("/api/v1/company/users")
 public class CompanyUserListController {
-    private static final String CORRELATION_ATTRIBUTE = CompanyUserListController.class.getName() + ".correlation";
     private final CompanyUserListService service;
 
     public CompanyUserListController(CompanyUserListService service) {
@@ -31,14 +31,35 @@ public class CompanyUserListController {
                 new Page(result.nextCursor(), result.pageSize()));
     }
 
-    // Local list response metadata, to be replaced by the shared correlation contract.
+    /**
+     * Resolves the shared correlation identifier established
+     * by the application's CorrelationIdFilter.
+     */
     static String correlationId(HttpServletRequest request) {
-        Object existing = request.getAttribute(CORRELATION_ATTRIBUTE);
-        if (existing instanceof String value) {
+
+        // Reuse the identifier already generated or validated
+        // by the shared infrastructure.
+        Object existing = request.getAttribute(
+                CorrelationIdFilter.ATTRIBUTE_NAME
+        );
+
+        if (existing instanceof String value
+                && !value.isBlank()) {
+
             return value;
         }
+
+        // Defensive fallback for standalone controller tests
+        // where the shared servlet filter is not registered.
         String value = UUID.randomUUID().toString();
-        request.setAttribute(CORRELATION_ATTRIBUTE, value);
+
+        // Store the generated identifier under the shared
+        // attribute so subsequent processing can reuse it.
+        request.setAttribute(
+                CorrelationIdFilter.ATTRIBUTE_NAME,
+                value
+        );
+
         return value;
     }
 

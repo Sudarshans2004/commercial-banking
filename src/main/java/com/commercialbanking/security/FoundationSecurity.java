@@ -32,6 +32,8 @@ import tools.jackson.databind.json.JsonMapper;
 import com.commercialbanking.security.session.application.SessionValidationService;
 
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 
 import java.util.Optional;
 @Configuration(proxyBeanMethods = false)
@@ -385,7 +387,14 @@ class FoundationSecurity {
             HttpSecurity http,
             JwtIssuerAuthenticationManagerResolver trustedIssuers,
             SecurityAuthenticationEntryPoint authenticationEntryPoint,
-            SecurityAccessDeniedHandler accessDeniedHandler) throws Exception {
+            SecurityAccessDeniedHandler accessDeniedHandler,
+
+            // Use the configured company issuer rather than
+            // hardcoding a Keycloak realm URL.
+            @Value("${app.identity.company.issuer-uri}")
+            String companyIssuer
+
+    ) throws Exception {
             http.exceptionHandling(exceptions -> exceptions
                     .authenticationEntryPoint(authenticationEntryPoint)
                     .accessDeniedHandler(accessDeniedHandler)
@@ -435,16 +444,54 @@ class FoundationSecurity {
                 )
 
                 .authorizeHttpRequests(access -> access
+
+                        // Health endpoints remain publicly accessible.
                         .requestMatchers(
                                 "/actuator/health",
                                 "/actuator/health/liveness",
                                 "/actuator/health/readiness"
                         ).permitAll()
+
+                        // Preserve the existing logout authorization.
                         .requestMatchers(
                                 HttpMethod.DELETE,
                                 "/api/v1/auth/session"
                         ).authenticated()
+
+                        // Permit only authenticated company-realm identities
+                        // to reach company user listing and detail endpoints.
+                        //
+                        // Company administrator authority and tenant scope
+                        // are subsequently checked by the application service.
+                        .requestMatchers(
+                                HttpMethod.GET,
+                                "/api/v1/company/users",
+                                "/api/v1/company/users/{id}"
+                        ).access((authentication, context) -> {
+
+                            var principal = authentication.get();
+
+                            boolean authorized =
+
+                                    principal instanceof JwtAuthenticationToken jwt
+
+                                            && jwt.isAuthenticated()
+
+                                            && jwt.getToken().getIssuer() != null
+
+                                            && companyIssuer.equals(
+                                            jwt.getToken()
+                                                    .getIssuer()
+                                                    .toString()
+                                    );
+
+                            return new AuthorizationDecision(authorized);
+                        })
+
+                        // All undeveloped or unapproved endpoints remain blocked.
+                        // POST member creation is intentionally not enabled yet.
                         .anyRequest().denyAll())
+
                 .build();
     }
 

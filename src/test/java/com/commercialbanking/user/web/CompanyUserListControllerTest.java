@@ -16,6 +16,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import com.commercialbanking.common.web.CorrelationIdFilter;
 
 class CompanyUserListControllerTest {
     private final CompanyUserListService service = mock(CompanyUserListService.class);
@@ -23,8 +24,17 @@ class CompanyUserListControllerTest {
 
     @BeforeEach
     void setup() {
-        mvc = MockMvcBuilders.standaloneSetup(new CompanyUserListController(service))
-                .setControllerAdvice(new CompanyUserListErrors()).build();
+
+        mvc = MockMvcBuilders.standaloneSetup(
+                        new CompanyUserListController(service))
+
+                .setControllerAdvice(new CompanyUserListErrors())
+
+                // Register the actual shared filter because standalone
+                // MockMvc does not automatically load servlet filters.
+                .addFilters(new CorrelationIdFilter())
+
+                .build();
     }
 
     @Test
@@ -32,10 +42,20 @@ class CompanyUserListControllerTest {
         when(service.list(null, null, 25, null)).thenReturn(new CompanyUserListService.Result(
                 List.of(new CompanyUserSummary(UUID.randomUUID(), "Alice", "Member", "alice", "INVITED", 1L)),
                 null, 25));
-        mvc.perform(get("/api/v1/company/users"))
+        String correlationId =
+                "8c531cbe-a916-4e65-a716-f9ca5a68e816";
+        mvc.perform(get("/api/v1/company/users")
+                        .header(
+                                CorrelationIdFilter.HEADER_NAME,
+                                correlationId))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].username").value("alice"))
                 .andExpect(jsonPath("$.page.pageSize").value(25))
-                .andExpect(jsonPath("$.meta.correlationId").isNotEmpty())
+                // The response header and JSON metadata must match.
+                .andExpect(header().string(
+                        CorrelationIdFilter.HEADER_NAME,
+                        correlationId))
+
+                .andExpect(jsonPath("$.meta.correlationId").value(correlationId))
                 .andExpect(jsonPath("$.data[0].identityIssuer").doesNotExist())
                 .andExpect(jsonPath("$.data[0].email").doesNotExist())
                 .andExpect(jsonPath("$.data[0].companyId").doesNotExist());
