@@ -8,6 +8,8 @@ import org.springframework.context.annotation.Configuration;
 
 import org.springframework.http.HttpMethod;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.core.annotation.Order;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.authorization.AuthorizationManager;
@@ -19,6 +21,7 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.jwt.JwtAudienceValidator;
 import org.springframework.security.oauth2.jwt.JwtValidators;
@@ -34,6 +37,11 @@ import org.springframework.security.web.access.intercept.RequestAuthorizationCon
 import org.springframework.security.web.authentication.AuthenticationEntryPointFailureHandler;
 
 import tools.jackson.databind.json.JsonMapper;
+import com.commercialbanking.security.session.application.SessionValidationService;
+
+import org.springframework.beans.factory.ObjectProvider;
+
+import java.util.Optional;
 
 import java.util.Map;
 import java.util.Set;
@@ -52,6 +60,17 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Configuration(proxyBeanMethods = false)
 public class FoundationSecurity {
+
+    // Both banking authentication and logout reuse the same
+// JWT decoder and its underlying signing-key cache.
+    private final Map<JwtManagerKey, AuthenticationManager>
+            jwtOnlyManagers = new ConcurrentHashMap<>();
+
+    private record JwtManagerKey(
+            String issuer,
+            String audience
+    ) {
+    }
 
     /**
      * Serializes security errors using the shared API error contract.
@@ -101,7 +120,6 @@ public class FoundationSecurity {
      */
     @Bean
     JwtIssuerAuthenticationManagerResolver trustedIssuers(
-
             @Value("${app.identity.bank-staff.issuer-uri}")
             String bankIssuer,
 
@@ -111,8 +129,25 @@ public class FoundationSecurity {
             @Value("${app.identity.audience}")
             String audience,
 
-            SessionStatusVerifier sessionStatusVerifier
+            SessionStatusVerifier sessionStatusVerifier,
+
+            @Value("${app.identity.events.enabled:false}")
+            boolean sessionIntegrationEnabled,
+
+            ObjectProvider<SessionValidationService>
+                    sessionValidationProvider
     ) {
+        // Redis validation is mandatory when session integration
+        // is enabled.
+        //
+        // If the required bean is missing, fail application startup
+        // instead of silently bypassing Redis session enforcement.
+        Optional<SessionValidationService> sessionValidationService =
+                sessionIntegrationEnabled
+                        ? Optional.of(
+                        sessionValidationProvider.getObject()
+                )
+                        : Optional.empty();
 
         Set<String> allowedIssuers =
                 Set.of(bankIssuer, companyIssuer);
@@ -137,7 +172,8 @@ public class FoundationSecurity {
                                     createAuthenticationManager(
                                             trustedIssuer,
                                             audience,
-                                            sessionStatusVerifier
+                                            sessionStatusVerifier,
+                                            sessionValidationService
                                     )
                     );
                 }
@@ -153,42 +189,258 @@ public class FoundationSecurity {
     private AuthenticationManager createAuthenticationManager(
             String issuer,
             String audience,
-            SessionStatusVerifier sessionStatusVerifier
+            SessionStatusVerifier sessionStatusVerifier,
+            Optional<SessionValidationService> sessionValidationService
     ) {
-
-        NimbusJwtDecoder decoder = NimbusJwtDecoder
-                .withIssuerLocation(issuer)
-                .build();
-
-        // All configured validators must succeed.
-        decoder.setJwtValidator(
-                new DelegatingOAuth2TokenValidator<>(
-
-                        // Validate issuer and standard
-                        // token timestamp requirements.
-                        JwtValidators.createDefaultWithIssuer(
-                                issuer
-                        ),
-
-                        // Ensure the token was issued
-                        // for this banking application.
-                        new JwtAudienceValidator(audience),
-
-                        // Enforce mandatory MFA evidence.
-                        new JwtMfaValidator()
-                )
-        );
-
-        JwtAuthenticationProvider provider =
-                new JwtAuthenticationProvider(decoder);
 
         // Preserve Developer 2's session enforcement.
         // A cryptographically valid JWT alone is insufficient
         // when the associated session is no longer valid.
+        // Normal banking requests must pass JWT validation
+        // followed by provider and Redis session validation.
         return new SessionAwareAuthenticationManager(
-                provider::authenticate,
-                sessionStatusVerifier
+                jwtOnlyAuthenticationManager(issuer, audience),
+                sessionStatusVerifier,
+                sessionValidationService
         );
+    }
+    /**
+     * Creates or reuses JWT authentication for a trusted issuer.
+     *
+     * Normal banking requests additionally enforce session state.
+     * Logout requests reuse JWT authentication without requiring
+     * the session to remain active.
+     */
+    private AuthenticationManager jwtOnlyAuthenticationManager(
+            String issuer,
+            String audience
+    ) {
+
+        return jwtOnlyManagers.computeIfAbsent(
+                new JwtManagerKey(issuer, audience),
+                key -> {
+
+                    NimbusJwtDecoder decoder = NimbusJwtDecoder
+                            .withIssuerLocation(key.issuer())
+                            .build();
+
+                    // Preserve all existing JWT security requirements.
+                    decoder.setJwtValidator(
+                            new DelegatingOAuth2TokenValidator<>(
+                                    JwtValidators.createDefaultWithIssuer(
+                                            key.issuer()
+                                    ),
+                                    new JwtAudienceValidator(
+                                            key.audience()
+                                    ),
+                                    new JwtMfaValidator()
+                            )
+                    );
+
+                    JwtAuthenticationProvider provider =
+                            new JwtAuthenticationProvider(decoder);
+
+                    return provider::authenticate;
+                }
+        );
+    }
+    /**
+     * Dedicated security chain for trusted identity-provider
+     * event communication.
+     *
+     * Authentication is performed through HMAC verification
+     * inside IdentitySessionEventController.
+     */
+    @Bean
+    @Order(1)
+    @ConditionalOnProperty(
+            prefix = "app.identity.events",
+            name = "enabled",
+            havingValue = "true"
+    )
+    SecurityFilterChain identityEventSecurityFilterChain(
+            HttpSecurity http
+    ) throws Exception {
+
+        http
+                // Match only the exact internal POST endpoint.
+                // Do not expose other internal or banking APIs.
+                .securityMatcher(request ->
+                        "POST".equals(request.getMethod())
+                                && "/internal/identity/session-events"
+                                .equals(request.getRequestURI())
+                                && request.getQueryString() == null
+                )
+
+                // Server-to-server requests do not use browser
+                // cookies or CSRF tokens.
+                //
+                // This applies only to this dedicated chain.
+                .csrf(AbstractHttpConfigurer::disable)
+
+                // Never establish an HTTP session for
+                // identity-provider event communication.
+                .sessionManagement(session ->
+                        session.sessionCreationPolicy(
+                                SessionCreationPolicy.STATELESS
+                        )
+                )
+
+                // Internal event requests must not trigger
+                // interactive authentication mechanisms.
+                .formLogin(AbstractHttpConfigurer::disable)
+
+                .httpBasic(AbstractHttpConfigurer::disable)
+
+                .logout(AbstractHttpConfigurer::disable)
+
+                .requestCache(AbstractHttpConfigurer::disable)
+
+                // Allow the request to reach the HMAC receiver.
+                // The controller must authenticate the signature
+                // before accepting or processing the event.
+                .authorizeHttpRequests(authorize ->
+                        authorize.anyRequest().permitAll()
+                );
+
+        return http.build();
+    }
+    /**
+     * Dedicated authentication chain for session termination.
+     *
+     * A revoked or inactive session may request its own
+     * termination again, but cannot access banking resources.
+     */
+    @Bean
+    @Order(2)
+    @ConditionalOnProperty(
+            prefix = "app.identity.events",
+            name = "enabled",
+            havingValue = "true"
+    )
+    SecurityFilterChain sessionLogoutSecurityFilterChain(
+            HttpSecurity http,
+
+            @Value("${app.identity.bank-staff.issuer-uri}")
+            String bankIssuer,
+
+            @Value("${app.identity.company.issuer-uri}")
+            String companyIssuer,
+
+            @Value("${app.identity.audience}")
+            String audience,
+
+            SecurityAuthenticationEntryPoint authenticationEntryPoint,
+
+            SecurityAccessDeniedHandler accessDeniedHandler
+
+    ) throws Exception {
+
+        Set<String> allowedIssuers =
+                Set.of(bankIssuer, companyIssuer);
+
+        // Trust only the two configured identity realms.
+        //
+        // Do not perform active-session verification here,
+        // because logout must support already revoked sessions.
+        var logoutResolver =
+                new JwtIssuerAuthenticationManagerResolver(
+                        issuer -> allowedIssuers.contains(issuer)
+                                ? jwtOnlyAuthenticationManager(
+                                issuer,
+                                audience
+                        )
+                                : null
+                );
+
+        return http
+
+                // This exception applies exclusively to logout.
+                // No banking or administration API is included.
+                .securityMatcher(request ->
+                        "DELETE".equals(request.getMethod())
+                                && "/api/v1/auth/session"
+                                .equals(request.getRequestURI())
+                )
+
+                .csrf(AbstractHttpConfigurer::disable)
+
+                .sessionManagement(session ->
+                        session.sessionCreationPolicy(
+                                SessionCreationPolicy.STATELESS
+                        )
+                )
+
+                .formLogin(AbstractHttpConfigurer::disable)
+
+                .httpBasic(AbstractHttpConfigurer::disable)
+
+                .logout(AbstractHttpConfigurer::disable)
+
+                .requestCache(AbstractHttpConfigurer::disable)
+
+                .exceptionHandling(exceptions -> exceptions
+                        .authenticationEntryPoint(
+                                authenticationEntryPoint
+                        )
+                        .accessDeniedHandler(
+                                accessDeniedHandler
+                        )
+                )
+
+                .oauth2ResourceServer(resourceServer ->
+                        resourceServer
+
+                                .authenticationManagerResolver(
+                                        logoutResolver
+                                )
+
+                                .authenticationEntryPoint(
+                                        authenticationEntryPoint
+                                )
+
+                                .accessDeniedHandler(
+                                        accessDeniedHandler
+                                )
+
+                                // Preserve the existing centralized
+                                // authentication failure handling.
+                                .withObjectPostProcessor(
+                                        new ObjectPostProcessor<
+                                                BearerTokenAuthenticationFilter>() {
+
+                                            @Override
+                                            public <O extends
+                                                    BearerTokenAuthenticationFilter>
+                                            O postProcess(O filter) {
+
+                                                var failureHandler =
+                                                        new AuthenticationEntryPointFailureHandler(
+                                                                authenticationEntryPoint
+                                                        );
+
+                                                failureHandler
+                                                        .setRethrowAuthenticationServiceException(
+                                                                false
+                                                        );
+
+                                                filter.setAuthenticationFailureHandler(
+                                                        failureHandler
+                                                );
+
+                                                return filter;
+                                            }
+                                        }
+                                )
+                )
+
+                // A cryptographically authenticated JWT
+                // is still mandatory for logout.
+                .authorizeHttpRequests(authorize ->
+                        authorize.anyRequest().authenticated()
+                )
+
+                .build();
     }
 
     /**
