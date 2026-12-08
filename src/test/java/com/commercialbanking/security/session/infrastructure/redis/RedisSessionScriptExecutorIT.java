@@ -14,14 +14,25 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 
 class RedisSessionScriptExecutorIT {
 
     private final ApplicationContextRunner contextRunner =
             new ApplicationContextRunner()
                     .withPropertyValues(
-                            "spring.profiles.active=dev",
-                            "spring.config.location=classpath:/application.properties"
+                            // Use isolated test configuration.
+                            "spring.profiles.active=test",
+                            "spring.config.location=classpath:/application.properties",
+
+                            // Use the configured Redis test connection.
+                            "spring.data.redis.host=${REDIS_TEST_HOST:127.0.0.1}",
+                            "spring.data.redis.port=${REDIS_TEST_PORT:6380}",
+                            "spring.data.redis.password=${REDIS_TEST_PASSWORD}",
+
+                            // Prevent Lua script tests from modifying
+                            // development banking sessions.
+                            "spring.data.redis.database=1"
                     )
                     .withInitializer(
                             new ConfigDataApplicationContextInitializer()
@@ -38,6 +49,12 @@ class RedisSessionScriptExecutorIT {
         contextRunner.run(context -> {
 
             assertThat(context).hasNotFailed();
+            // Verify Redis database isolation before
+            // executing any Lua scripts.
+            assertThat(
+                    context.getBean(LettuceConnectionFactory.class)
+                            .getDatabase()
+            ).isEqualTo(1);
 
             StringRedisTemplate redisTemplate =
                     context.getBean(StringRedisTemplate.class);

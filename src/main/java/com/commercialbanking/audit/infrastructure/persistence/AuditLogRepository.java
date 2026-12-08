@@ -8,7 +8,7 @@ import java.time.ZoneOffset;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
-
+import com.commercialbanking.audit.api.CompanyUserCreatedAudit;
 
 /**
  * Append-only persistence repository for audit evidence.
@@ -213,4 +213,85 @@ public class AuditLogRepository {
             );
         }
     }
+    /**
+     * Inserts append-only audit evidence for successful
+     * company member creation.
+     *
+     * Bank and company scope must originate from the
+     * authorized server-side creation scope.
+     *
+     * Personal information and authentication credentials
+     * are deliberately excluded from the audit record.
+     *
+     * Database exceptions must propagate to the enclosing
+     * member creation transaction.
+     *
+     * @param auditId generated audit record identifier
+     * @param event validated member creation audit event
+     */
+    public void insertCompanyUserCreated(
+            UUID auditId,
+            CompanyUserCreatedAudit event) {
+
+        int insertedRows = jdbcTemplate.update(
+                """
+                INSERT INTO public.audit_log (
+                    id,
+                    bank_id,
+                    company_id,
+                    actor_ref,
+                    event_at,
+                    action,
+                    target_type,
+                    target_ref,
+                    outcome,
+                    reason,
+                    correlation_id,
+                    hold_ref,
+                    before_state,
+                    after_state
+                )
+                VALUES (
+                    ?,
+                    ?,
+                    ?,
+                    ?,
+                    ?,
+                    'MEMBER_CREATED',
+                    'COMPANY_USER',
+                    ?,
+                    'SUCCESS',
+                    'Member created',
+                    ?,
+                    NULL,
+                    NULL,
+                    NULL
+                )
+                """,
+
+                auditId,
+                event.bankId(),
+                event.companyId(),
+                event.actorRef(),
+
+                // Store the trusted event timestamp in UTC.
+                event.eventAt().atOffset(ZoneOffset.UTC),
+
+                // The shared audit target_ref column stores
+                // resource identifiers as text.
+                event.memberId().toString(),
+
+                event.correlationId()
+        );
+
+        // Exactly one immutable audit record must be inserted.
+        // Any unexpected result must fail the business transaction.
+        if (insertedRows != 1) {
+
+            throw new IllegalStateException(
+                    "Company user creation audit insertion failed"
+            );
+        }
+    }
+
 }

@@ -1,0 +1,41 @@
+services:
+  postgres:
+
+    # Use the same PostgreSQL version as development.
+    image: postgres:18.7
+
+    # Expose PostgreSQL locally on a separate host port.
+    ports:
+      - "127.0.0.1:5434:5432"
+
+    environment:
+
+      # Dedicated database for D2.2 integration tests.
+      POSTGRES_DB: d22_users_test
+
+      # Database owner responsible for Flyway migrations.
+      POSTGRES_USER: banking_owner
+
+      # Read credentials from the existing .env file.
+      POSTGRES_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD}
+
+      # Password for the restricted application user.
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+
+    volumes:
+
+      # Separate storage from the development database.
+      - pgdata_it:/var/lib/postgresql
+
+      # Initialize the restricted application database role.
+      - ./dev/init-it.sh:/docker-entrypoint-initdb.d/10-runtime.sh:ro
+
+    # Verify that PostgreSQL is ready to accept connections.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U banking_owner -d d22_users_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata_it:

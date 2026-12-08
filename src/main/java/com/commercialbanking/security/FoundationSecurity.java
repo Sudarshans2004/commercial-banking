@@ -460,8 +460,13 @@ public class FoundationSecurity {
 
             SecurityAccessDeniedHandler accessDeniedHandler,
 
+// Configured issuer for bank staff identities.
             @Value("${app.identity.bank-staff.issuer-uri}")
-            String bankIssuer
+            String bankIssuer,
+
+// Configured issuer for company identities.
+            @Value("${app.identity.company.issuer-uri}")
+            String companyIssuer
 
     ) throws Exception {
 
@@ -498,6 +503,40 @@ public class FoundationSecurity {
             return new AuthorizationDecision(
                     bankStaffToken
             );
+        };
+        /*
+         * Company Administration route authorization.
+         *
+         * Realm membership alone does not establish
+         * Company Administrator authority.
+         *
+         * Application services must independently verify
+         * administrator permissions and company scope.
+         */
+        AuthorizationManager<RequestAuthorizationContext>
+                companyOnly = (authentication, context) -> {
+
+            // Retrieve the authenticated identity from Spring Security.
+            var currentAuthentication = authentication.get();
+
+            // Verify that the caller has an authenticated JWT
+            // issued by the configured company identity provider.
+            boolean companyToken =
+                    currentAuthentication
+                            instanceof JwtAuthenticationToken jwt
+
+                            && jwt.isAuthenticated()
+
+                            && jwt.getToken().getIssuer() != null
+
+                            && companyIssuer.equals(
+                            jwt.getToken()
+                                    .getIssuer()
+                                    .toString()
+                    );
+
+            // Grant or deny route-level access.
+            return new AuthorizationDecision(companyToken);
         };
 
         return http
@@ -629,6 +668,35 @@ public class FoundationSecurity {
                                 HttpMethod.PATCH,
                                 "/api/v1/bank/account-types/{type}"
                         ).access(bankStaffOnly)
+                                 /*
+                                 * A11: Company user listing and member detail.
+                                 *
+                                 * Only authenticated company identities may access
+                                 * these endpoints.
+                                 *
+                                 * Application services independently enforce
+                                 * administrator authority and tenant isolation.
+                                 */
+                                .requestMatchers(
+                                        HttpMethod.GET,
+                                        "/api/v1/company/users",
+                                        "/api/v1/company/users/{id}"
+                                ).access(companyOnly)
+
+                            /*
+                             * A11: Company user creation.
+                             *
+                             * The existing security chain verifies authentication
+                             * and applicable session requirements.
+                             *
+                             * CompanyUserMemberService independently enforces
+                             * administrator authority, company scope, validation,
+                             * idempotency and transactional success auditing.
+                             */
+                                .requestMatchers(
+                                        HttpMethod.POST,
+                                        "/api/v1/company/users"
+                                ).access(companyOnly)
 
                         /*
                          * Deny all other routes until they have
@@ -640,7 +708,7 @@ public class FoundationSecurity {
                 .build();
     }
 
-    /**
+    /**l̥
      * Disables local username/password authentication.
      *
      * User authentication is performed through the configured

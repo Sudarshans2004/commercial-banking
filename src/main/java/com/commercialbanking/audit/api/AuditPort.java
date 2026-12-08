@@ -30,4 +30,16 @@ public interface AuditPort {
     void appendProductMaintenanceSuccess(
             AccountTypeMaintainedAudit event
     );
+    /**
+     * Appends successful company member creation evidence.
+     *
+     * Must participate in the existing member creation
+     * transaction so that the member and audit record
+     * commit or roll back together.
+     *
+     * @param event validated immutable member creation event
+     */
+    void appendCompanyUserCreationSuccess(
+            CompanyUserCreatedAudit event
+    );
 }

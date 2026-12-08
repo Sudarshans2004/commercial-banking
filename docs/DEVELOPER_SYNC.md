@@ -402,7 +402,7 @@ Additional test dependencies support:
 - Spring MVC testing.
 - Spring Security testing.
 - Spring Data JPA testing.
-- H2-based isolated tests.
+- PostgreSQL-backed isolated tests using Flyway-managed schemas.
 
 PostgreSQL-specific behavior is verified separately using the real PostgreSQL integration environment.
 
@@ -997,3 +997,54 @@ Developer 2's latest local Company Management status remains pending synchroniza
 **Current Phase: P4.6H — Final Review, Documentation and Git Integration**
 
 Update this document whenever either developer completes a task, modifies a shared component, changes a database migration, updates an API contract or integrates a pull request.
+## Combined Integration Regression — 7 December 2026
+
+### Integration Fixture Initialization
+
+A fresh PostgreSQL integration database contains the schema and fixed role-permission catalog after Flyway V1 and V2 complete.
+
+The account product, company persistence, audit and idempotency integration tests additionally require predefined synthetic business records.
+
+A reusable fixture initialization script is available at:
+
+`dev/seed-integration-fixtures.sql`
+
+The script:
+
+- Requires the `banking_test` database and `banking_owner` user.
+- Requires empty fixture tables.
+- Inserts 12 synthetic records across six tables.
+- Accepts the bank-staff issuer through the `bank_staff_issuer` psql variable.
+- Executes all insertions in one transaction.
+- Does not modify production Flyway migrations.
+- Must not be executed against development or production databases.
+
+Execute the script after successful Flyway initialization and before running business integration tests.
+
+The fixture issuer must match the application's integration-test issuer.
+
+### Combined Regression Results
+
+| Test suite | Tests passed |
+|---|---:|
+| Unit and controller regression | 617 |
+| Redis integration | 68 |
+| Developer 1 PostgreSQL integration | 38 |
+| D2.1 PostgreSQL integration | 2 |
+| D2.2 PostgreSQL integration | 14 |
+| Total | 739 |
+
+The additional 60-test security regression passed but is excluded from the total because it overlaps with the broader regression suite.
+
+### Environment Isolation
+
+- Development PostgreSQL: port 5433.
+- Integration PostgreSQL: port 5434.
+- Developer 1 and Developer 2 use separate PostgreSQL containers and volumes locally.
+- Development Redis sessions use database 0.
+- Redis integration tests explicitly select database 1.
+- Only one integration PostgreSQL container may occupy port 5434 at a time.
+
+### Remaining Development
+
+D2.2 production audit and idempotency integration remain pending. The company user creation POST endpoint must remain disabled until those dependencies and their security requirements are verified.
