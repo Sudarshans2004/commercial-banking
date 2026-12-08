@@ -11,3 +11,7 @@
 
 # Maven build files
 target/
+
+# Local development learning and implementation reports
+/docs/D2.2_DEVELOPMENT_REPORT.md
+/docs/D2.3_DEVELOPMENT_REPORT.md

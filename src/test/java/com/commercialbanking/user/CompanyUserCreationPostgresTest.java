@@ -104,6 +104,9 @@ import java.util.concurrent.CompletableFuture;
 
 import org.springframework.transaction.TransactionDefinition;
 import com.commercialbanking.common.idempotency.CommandDigests;
+import com.commercialbanking.user.application.ProfilePatch;
+import com.commercialbanking.user.application.ProfileService;
+
 
 /**
  * PostgreSQL integration tests for company user creation.
@@ -154,6 +157,11 @@ class CompanyUserCreationPostgresTest {
 
     private final AtomicBoolean receiptFailure =
             new AtomicBoolean();
+    // Allows selected integration tests to use the real
+    // database-backed administrator authorization mechanism.
+    private final AtomicBoolean useProductionAuthority =
+            new AtomicBoolean(false);
+
     // Test-only session activity adapter.
     //
     // Allows PostgreSQL integration tests to simulate
@@ -207,12 +215,20 @@ class CompanyUserCreationPostgresTest {
         when(authority.requireCreationScope())
                 .thenAnswer(call -> {
 
+                    // Delegate to real database-backed authorization
+                    // when explicitly requested by an integration test.
+                    if (useProductionAuthority.get()) {
+
+                        return productionAuthority()
+                                .requireCreationScope();
+                    }
+
                     if (denied.get()) {
+
                         throw new AccessDeniedException("revoked");
                     }
 
                     var current = scope.get();
-
                     // Acquire a shared parent-row lock.
                     // Prevents the company's status from changing
                     // during the creation transaction.
@@ -527,6 +543,7 @@ class CompanyUserCreationPostgresTest {
         denied.set(false);
         auditFailure.set(false);
         receiptFailure.set(false);
+        useProductionAuthority.set(false);
 
         // Remove previous session activity stubbing
         // and recorded mock invocations.
@@ -2283,6 +2300,1386 @@ class CompanyUserCreationPostgresTest {
                         original.id().toString()
                 )
         );
+    }
+    /**
+     * Verifies that profile maintenance updates the actual
+     * PostgreSQL record, increments the shared version,
+     * preserves the epoch and generates correct audit evidence.
+     */
+    @Test
+    void profileUsesSharedVersionAndAtomicAudit() {
+
+        // STEP 1:
+        // Create a member through the existing D2.2 service.
+        var original = create(
+                "d23profile",
+                "d23-profile-key"
+        );
+
+        assertEquals(1L, original.version());
+
+        UUID correlationId = UUID.randomUUID();
+
+
+        // STEP 2:
+        // Update only the first name and phone number.
+        // The omitted last name must remain unchanged.
+        var updated = updateProfile(
+                original,
+                """
+                {
+                    "firstName": "Ada",
+                    "phone": "+12025550123"
+                }
+                """,
+                correlationId
+        );
+
+
+        // STEP 3:
+        // Verify the actual application service response.
+        assertEquals(original.id(), updated.id());
+
+        assertEquals("Ada", updated.firstName());
+
+        assertEquals(
+                original.lastName(),
+                updated.lastName()
+        );
+
+        assertEquals(
+                original.version() + 1,
+                updated.version()
+        );
+
+
+        // STEP 4:
+        // Independently inspect the committed PostgreSQL record
+        // using the migration owner's connection.
+        //
+        // Do not rely only on the returned Java object.
+        var persisted = owner.queryForMap("""
+            SELECT
+                first_name,
+                last_name,
+                phone,
+                username,
+                status,
+                version,
+                epoch
+            FROM company_user
+            WHERE id = ?
+              AND company_id = ?
+            """,
+                original.id(),
+                company
+        );
+
+        assertEquals(
+                "Ada",
+                persisted.get("first_name")
+        );
+
+        assertEquals(
+                original.lastName(),
+                persisted.get("last_name")
+        );
+
+        assertEquals(
+                "+12025550123",
+                persisted.get("phone")
+        );
+
+        assertEquals(
+                original.username(),
+                persisted.get("username")
+        );
+
+        assertEquals(
+                original.status(),
+                persisted.get("status")
+        );
+
+        assertEquals(
+                2L,
+                ((Number) persisted.get("version"))
+                        .longValue()
+        );
+
+        // Profile maintenance must not advance the
+        // authorization and session generation.
+        assertEquals(
+                1L,
+                ((Number) persisted.get("epoch"))
+                        .longValue()
+        );
+
+
+        // STEP 5:
+        // Verify exactly one success audit for this request.
+        assertEquals(
+                1,
+                count(
+                        "audit_log",
+                        "correlation_id",
+                        correlationId
+                )
+        );
+
+
+        // STEP 6:
+        // Verify the actual audit evidence written through
+        // AuditPort, AuditWriter and AuditLogRepository.
+        //
+        // Exact JSONB comparison also ensures that raw names
+        // and phone numbers were not included in audit state.
+        Boolean correctAudit = owner.queryForObject("""
+            SELECT EXISTS (
+                SELECT 1
+                FROM audit_log
+                WHERE correlation_id = ?
+                  AND bank_id = ?
+                  AND company_id = ?
+                  AND target_ref = ?
+                  AND actor_ref = 'test-primary'
+                  AND action = 'COMPANY_USER_PROFILE_UPDATED'
+                  AND target_type = 'COMPANY_USER'
+                  AND outcome = 'SUCCESS'
+                  AND before_state =
+                      '{"version": 1}'::jsonb
+                  AND after_state =
+                      '{
+                          "version": 2,
+                          "firstNameChanged": true,
+                          "lastNameChanged": false,
+                          "phoneChanged": true
+                      }'::jsonb
+            )
+            """,
+                Boolean.class,
+                correlationId,
+                bank,
+                company,
+                original.id().toString()
+        );
+
+        assertEquals(Boolean.TRUE, correctAudit);
+
+
+        // STEP 7:
+        // Profile maintenance uses version-based concurrency,
+        // not a new command receipt.
+        //
+        // The original D2.2 creation receipt must remain intact.
+        assertEquals(
+                1,
+                count(
+                        "command_receipt",
+                        "result_ref",
+                        original.id().toString()
+                )
+        );
+
+
+        // STEP 8:
+        // Retry with the original member's stale ETag.
+        UUID staleCorrelationId = UUID.randomUUID();
+
+        MemberCommandException exception = assertThrows(
+                MemberCommandException.class,
+
+                () -> updateProfile(
+                        original,
+                        "{\"firstName\":\"Old\"}",
+                        staleCorrelationId
+                )
+        );
+
+        assertEquals(412, exception.getStatus());
+
+        assertEquals(
+                "PRECONDITION_FAILED",
+                exception.getCode()
+        );
+
+
+        // STEP 9:
+        // The rejected stale request must not change
+        // the committed profile or create a success audit.
+        var current = service.detail(original.id());
+
+        assertEquals("Ada", current.firstName());
+
+        assertEquals(2L, current.version());
+
+        assertEquals(
+                0,
+                count(
+                        "audit_log",
+                        "correlation_id",
+                        staleCorrelationId
+                )
+        );
+    }
+    /**
+     * Verifies that an administrator cannot modify a member
+     * belonging to another company, even when the member ID
+     * and its valid ETag are known.
+     */
+    @Test
+    void profileRejectsCrossTenantModification() {
+
+        // STEP 1:
+        // Create a member in the currently authorized company.
+        var original = create(
+                "d23foreign",
+                "d23-foreign-key"
+        );
+
+        UUID correlationId = UUID.randomUUID();
+
+
+        // STEP 2:
+        // Simulate an administrator belonging to the other
+        // company already created by the seed() method.
+        CreationScope originalScope = scope.get();
+
+        scope.set(
+                new CreationScope(
+                        bank,
+                        foreign,
+                        "foreign-primary"
+                )
+        );
+
+        try {
+
+            // The target member belongs to the original company,
+            // not the administrator's newly selected company.
+            MemberCommandException exception = assertThrows(
+                    MemberCommandException.class,
+
+                    () -> updateProfile(
+                            original,
+                            "{\"firstName\":\"Unauthorized\"}",
+                            correlationId
+                    )
+            );
+
+            // Return 404 instead of revealing that a member
+            // exists in another tenant.
+            assertEquals(404, exception.getStatus());
+
+        } finally {
+
+            // Restore the original test authorization scope.
+            scope.set(originalScope);
+        }
+
+
+        // STEP 3:
+        // Verify that the target member was not modified.
+        var persisted = service.detail(original.id());
+
+        assertEquals(
+                original.firstName(),
+                persisted.firstName()
+        );
+
+        assertEquals(
+                original.version(),
+                persisted.version()
+        );
+
+
+        // STEP 4:
+        // No successful audit evidence may be generated
+        // for the rejected cross-tenant modification.
+        assertEquals(
+                0,
+                count(
+                        "audit_log",
+                        "correlation_id",
+                        correlationId
+                )
+        );
+    }
+    /**
+     * Verifies that protected-field modifications, invalid
+     * contact values and no-op requests do not generate
+     * database changes or successful audit evidence.
+     */
+    @Test
+    void profileRejectsInvalidAndProtectedChangesWithoutWrites() {
+
+        // Create an actual member in PostgreSQL.
+        var original = create(
+                "d23protected",
+                "d23-protected-key"
+        );
+
+        UUID protectedCorrelation = UUID.randomUUID();
+
+        UUID invalidCorrelation = UUID.randomUUID();
+
+        UUID noOpCorrelation = UUID.randomUUID();
+
+
+        // STEP 1:
+        // A valid profile field must not allow a protected
+        // lifecycle modification to bypass validation.
+        assertThrows(
+                AccessDeniedException.class,
+
+                () -> updateProfile(
+                        original,
+                        """
+                        {
+                            "firstName": "Unauthorized",
+                            "status": "ACTIVE"
+                        }
+                        """,
+                        protectedCorrelation
+                )
+        );
+
+
+        // STEP 2:
+        // Reject an invalid phone number.
+        MemberCommandException invalid = assertThrows(
+                MemberCommandException.class,
+
+                () -> updateProfile(
+                        original,
+                        "{\"phone\":\"12345\"}",
+                        invalidCorrelation
+                )
+        );
+
+        assertEquals(422, invalid.getStatus());
+
+
+        // STEP 3:
+        // Reject an update that contains the existing value.
+        // A no-op request must not increment the version.
+        MemberCommandException noOp = assertThrows(
+                MemberCommandException.class,
+
+                () -> updateProfile(
+                        original,
+                        "{\"firstName\":\"Emma\"}",
+                        noOpCorrelation
+                )
+        );
+
+        assertEquals(422, noOp.getStatus());
+
+
+        // STEP 4:
+        // Independently verify the committed database state.
+        var persisted = owner.queryForMap("""
+            SELECT
+                first_name,
+                last_name,
+                phone,
+                status,
+                version,
+                epoch
+            FROM company_user
+            WHERE id = ?
+              AND company_id = ?
+            """,
+                original.id(),
+                company
+        );
+
+        assertEquals(
+                original.firstName(),
+                persisted.get("first_name")
+        );
+
+        assertEquals(
+                original.lastName(),
+                persisted.get("last_name")
+        );
+
+        assertNull(persisted.get("phone"));
+
+        assertEquals(
+                original.status(),
+                persisted.get("status")
+        );
+
+        assertEquals(
+                original.version(),
+                ((Number) persisted.get("version"))
+                        .longValue()
+        );
+
+        assertEquals(
+                1L,
+                ((Number) persisted.get("epoch"))
+                        .longValue()
+        );
+
+
+        // STEP 5:
+        // None of the rejected operations may produce
+        // successful profile-maintenance audit records.
+        for (UUID correlationId : List.of(
+                protectedCorrelation,
+                invalidCorrelation,
+                noOpCorrelation
+        )) {
+
+            assertEquals(
+                    0,
+                    count(
+                            "audit_log",
+                            "correlation_id",
+                            correlationId
+                    )
+            );
+        }
+    }
+
+    /**
+     * Executes profile maintenance through the real Spring-managed
+     * application service, including its transaction proxy.
+     *
+     * The member's current version is used to construct If-Match.
+     */
+    private CompanyUserSummary updateProfile(
+            CompanyUserSummary member,
+            String body,
+            UUID correlationId
+    ) {
+
+        // Obtain the actual Spring-managed service.
+        // Do not instantiate ProfileService manually.
+        ProfileService profileService =
+                context.getBean(ProfileService.class);
+
+        return profileService.update(
+                member.id(),
+                List.of(
+                        ProfilePatch.tag(
+                                member.id(),
+                                member.version()
+                        )
+                ),
+                body,
+                correlationId
+        );
+    }
+    /**
+     * Executes a profile update in an independent database transaction.
+     *
+     * Both worker transactions must load the same entity version
+     * before either worker attempts to modify it.
+     */
+    private int concurrentProfileUpdate(
+            CompanyUserSummary original,
+            String body,
+            UUID correlationId,
+            CyclicBarrier barrier
+    ) {
+
+        var transaction = authorityTransaction();
+
+        // Prevent indefinitely waiting database transactions.
+        transaction.setTimeout(15);
+
+        try {
+
+            return transaction.execute(transactionStatus -> {
+
+                var repository = context.getBean(
+                        CompanyUserRepository.class
+                );
+
+                // Load the entity into this transaction's
+                // persistence context before synchronizing.
+                var member = repository.findByIdAndCompanyId(
+                        original.id(),
+                        company
+                ).orElseThrow();
+
+                assertEquals(
+                        original.version(),
+                        member.getVersion()
+                );
+
+                // Both transactions must observe the same version.
+                // This prevents the test from becoming merely
+                // two sequential profile updates.
+                try {
+
+                    barrier.await(10, TimeUnit.SECONDS);
+
+                } catch (InterruptedException exception) {
+
+                    Thread.currentThread().interrupt();
+
+                    throw new IllegalStateException(
+                            "Concurrent profile test interrupted",
+                            exception
+                    );
+
+                } catch (Exception exception) {
+
+                    throw new IllegalStateException(
+                            "Concurrent profile synchronization failed",
+                            exception
+                    );
+                }
+
+                // Join the current transaction and execute
+                // the actual Spring-managed profile service.
+                updateProfile(
+                        original,
+                        body,
+                        correlationId
+                );
+
+                return 200;
+            });
+
+        } catch (MemberCommandException exception) {
+
+            // Catch outside the transaction so the failed
+            // transaction is rolled back before returning.
+            if (exception.getStatus() == 412) {
+                return 412;
+            }
+
+            throw exception;
+        }
+    }
+    /**
+     * Verifies that a real audit persistence failure rolls back
+     * an already flushed company user profile modification.
+     */
+    @Test
+    void profileAuditFailureRollsBackProfileUpdate() {
+
+        var original = create(
+                "d23auditfailure",
+                "d23-audit-failure-key"
+        );
+
+        UUID correlationId = UUID.randomUUID();
+
+        // Generate a unique, safe SQL identifier for this test.
+        String constraintName = "d23_audit_failure_"
+                + correlationId.toString().replace("-", "");
+
+        // Capture committed database state before modification.
+        var before = owner.queryForMap("""
+            SELECT first_name, last_name, phone,
+                   version, epoch, updated_at
+            FROM company_user
+            WHERE id = ?
+            """,
+                original.id()
+        );
+
+        try {
+
+            // Install a temporary constraint in the isolated
+            // integration-test database.
+            //
+            // NOT VALID avoids validating existing records,
+            // but PostgreSQL still checks new inserts.
+            owner.execute("""
+                ALTER TABLE public.audit_log
+                ADD CONSTRAINT %s
+                CHECK (correlation_id <> '%s'::uuid)
+                NOT VALID
+                """.formatted(
+                            constraintName,
+                            correlationId
+                    )
+            );
+
+            // The real profile service must reach audit insertion
+            // after successfully flushing the member update.
+            var failure = assertThrows(
+                    DataIntegrityViolationException.class,
+
+                    () -> updateProfile(
+                            original,
+                            "{\"firstName\":\"Rollback\"}",
+                            correlationId
+                    )
+            );
+
+            // Verify that PostgreSQL rejected the audit insert
+            // because of the deliberately installed constraint.
+            var sqlFailure = assertInstanceOf(
+                    java.sql.SQLException.class,
+                    failure.getMostSpecificCause()
+            );
+
+            assertEquals(
+                    "23514",
+                    sqlFailure.getSQLState()
+            );
+
+            assertTrue(
+                    sqlFailure.getMessage()
+                            .contains(constraintName)
+            );
+
+            // Inspect committed state using a separate connection.
+            var after = owner.queryForMap("""
+                SELECT first_name, last_name, phone,
+                       version, epoch, updated_at
+                FROM company_user
+                WHERE id = ?
+                """,
+                    original.id()
+            );
+
+            // Every affected field, including version and timestamp,
+            // must retain its original committed value.
+            assertEquals(before, after);
+
+            // No successful profile audit may remain.
+            assertEquals(
+                    0,
+                    count(
+                            "audit_log",
+                            "correlation_id",
+                            correlationId
+                    )
+            );
+
+        } finally {
+
+            // Always remove the test-only constraint.
+            // Never leave temporary failure conditions behind.
+            owner.execute("""
+                ALTER TABLE public.audit_log
+                DROP CONSTRAINT IF EXISTS %s
+                """.formatted(constraintName)
+            );
+        }
+    }
+
+    /**
+     * Verifies that two transactions cannot successfully overwrite
+     * the same company user version.
+     */
+    @Test
+    void concurrentProfileUpdatesAllowOnlyOneWinner()
+            throws Exception {
+
+        var original = create(
+                "d23concurrent",
+                "d23-concurrent-key"
+        );
+
+        UUID firstCorrelation = UUID.randomUUID();
+
+        UUID secondCorrelation = UUID.randomUUID();
+
+        // Synchronize both independent transactions after
+        // they have loaded the original entity version.
+        var barrier = new CyclicBarrier(2);
+
+        int firstStatus;
+
+        int secondStatus;
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+
+            var first = executor.submit(() ->
+                    concurrentProfileUpdate(
+                            original,
+                            "{\"firstName\":\"Alice\"}",
+                            firstCorrelation,
+                            barrier
+                    )
+            );
+
+            var second = executor.submit(() ->
+                    concurrentProfileUpdate(
+                            original,
+                            "{\"firstName\":\"Bob\"}",
+                            secondCorrelation,
+                            barrier
+                    )
+            );
+
+            firstStatus = first.get(25, TimeUnit.SECONDS);
+
+            secondStatus = second.get(25, TimeUnit.SECONDS);
+        }
+
+        // Exactly one transaction must succeed.
+        var results = List.of(firstStatus, secondStatus);
+
+        assertTrue(results.contains(200));
+
+        assertTrue(results.contains(412));
+
+        // Identify the transaction that successfully committed.
+        boolean firstWon = firstStatus == 200;
+
+        UUID winningCorrelation = firstWon
+                ? firstCorrelation
+                : secondCorrelation;
+
+        UUID losingCorrelation = firstWon
+                ? secondCorrelation
+                : firstCorrelation;
+
+        String expectedName = firstWon
+                ? "Alice"
+                : "Bob";
+
+        // Independently retrieve the committed database state.
+        var persisted = service.detail(original.id());
+
+        assertEquals(expectedName, persisted.firstName());
+
+        // The version must increase exactly once.
+        assertEquals(
+                original.version() + 1,
+                persisted.version()
+        );
+
+        // Ordinary profile maintenance must preserve epoch.
+        assertEquals(
+                1L,
+                owner.queryForObject("""
+                    SELECT epoch
+                    FROM company_user
+                    WHERE id = ?
+                    """,
+                        Long.class,
+                        original.id()
+                )
+        );
+
+        // Only the winning transaction may produce success evidence.
+        assertEquals(
+                1,
+                count(
+                        "audit_log",
+                        "correlation_id",
+                        winningCorrelation
+                )
+        );
+
+        assertEquals(
+                0,
+                count(
+                        "audit_log",
+                        "correlation_id",
+                        losingCorrelation
+                )
+        );
+    }
+    /**
+     * Verifies rollback when session validation fails after
+     * profile persistence and successful audit insertion.
+     */
+    private void assertProfileRollsBackOnSessionFailure(
+            RuntimeException failure,
+            String username,
+            String key
+    ) {
+
+        // Create the original member before enabling
+        // session failure simulation.
+        var original = create(username, key);
+
+        UUID correlationId = UUID.randomUUID();
+
+        var before = owner.queryForMap("""
+            SELECT first_name, last_name, phone,
+                   version, epoch, updated_at
+            FROM company_user
+            WHERE id = ?
+            """,
+                original.id()
+        );
+
+        // Remove interactions recorded by the creation operation.
+        reset(sessionActivity);
+
+        doAnswer(invocation -> {
+
+            // Session activity must execute while the profile
+            // database transaction is still active.
+            assertTrue(
+                    TransactionSynchronizationManager
+                            .isActualTransactionActive()
+            );
+
+            // The runtime JdbcTemplate participates in the
+            // current transaction and can see uncommitted writes.
+            assertEquals(
+                    "Rollback",
+                    runtime.queryForObject("""
+                        SELECT first_name
+                        FROM company_user
+                        WHERE id = ?
+                        """,
+                            String.class,
+                            original.id()
+                    )
+            );
+
+            // Confirm Hibernate has already incremented the version.
+            assertEquals(
+                    original.version() + 1,
+                    runtime.queryForObject("""
+                        SELECT version
+                        FROM company_user
+                        WHERE id = ?
+                        """,
+                            Long.class,
+                            original.id()
+                    )
+            );
+
+            // Confirm successful audit evidence has already
+            // been inserted inside this same transaction.
+            assertEquals(
+                    1,
+                    runtime.queryForObject("""
+                        SELECT count(*)
+                        FROM audit_log
+                        WHERE correlation_id = ?
+                        """,
+                            Integer.class,
+                            correlationId
+                    )
+            );
+
+            // Simulate session failure after both database writes.
+            throw failure;
+
+        }).when(sessionActivity).recordCreationActivity();
+
+        try {
+
+            var exception = assertThrows(
+                    failure.getClass(),
+
+                    () -> updateProfile(
+                            original,
+                            "{\"firstName\":\"Rollback\"}",
+                            correlationId
+                    )
+            );
+
+            // The service must propagate the failure.
+            assertSame(failure, exception);
+
+            verify(sessionActivity, times(1))
+                    .recordCreationActivity();
+
+            // Read committed state from a separate connection
+            // after the failed transaction has rolled back.
+            var after = owner.queryForMap("""
+                SELECT first_name, last_name, phone,
+                       version, epoch, updated_at
+                FROM company_user
+                WHERE id = ?
+                """,
+                    original.id()
+            );
+
+            assertEquals(before, after);
+
+            // The uncommitted success audit must also disappear.
+            assertEquals(
+                    0,
+                    count(
+                            "audit_log",
+                            "correlation_id",
+                            correlationId
+                    )
+            );
+
+            // The original D2.2 creation receipt is unaffected.
+            assertEquals(
+                    1,
+                    count(
+                            "command_receipt",
+                            "result_ref",
+                            original.id().toString()
+                    )
+            );
+
+        } finally {
+
+            // Restore normal behaviour for subsequent tests.
+            reset(sessionActivity);
+        }
+    }
+    /**
+     * A Redis dependency failure must never result in a
+     * successfully committed profile modification.
+     */
+    @Test
+    void unavailableSessionStorageRollsBackProfileAndAudit() {
+
+        assertProfileRollsBackOnSessionFailure(
+
+                MemberCommandException.unavailable(),
+
+                "d23unavailable",
+                "d23-unavailable-key"
+        );
+    }
+    /**
+     * Verifies that a real primary company administrator can
+     * edit their own permitted contact profile fields without
+     * changing their protected authorization binding.
+     */
+    @Test
+    void primaryAdministratorCanEditOwnContactProfile() {
+
+        // Reuse the existing fixture that creates an ACTIVE
+        // administrator, protected primary role and JWT identity.
+        withPrimaryAdmin(fixture -> {
+
+            UUID memberId = fixture.memberId();
+
+            UUID correlationId = UUID.randomUUID();
+
+            // Capture identity and authorization state before editing.
+            var before = owner.queryForMap("""
+                SELECT first_name, last_name, username,
+                       email, identity_issuer, subject_ref,
+                       status, mfa_status, version, epoch
+                FROM company_user
+                WHERE id = ?
+                """,
+                    memberId
+            );
+
+            var bindingBefore = owner.queryForMap("""
+                SELECT *
+                FROM user_role
+                WHERE id = ?
+                """,
+                    fixture.bindingId()
+            );
+
+            long originalVersion =
+                    ((Number) before.get("version"))
+                            .longValue();
+
+            // Enable the real production authorization adapter.
+            useProductionAuthority.set(true);
+
+            try {
+
+                ProfileService profileService =
+                        context.getBean(ProfileService.class);
+
+                // Execute self-edit through the actual transactional
+                // application service and production authority.
+                var updated = profileService.update(
+
+                        memberId,
+
+                        List.of(
+                                ProfilePatch.tag(
+                                        memberId,
+                                        originalVersion
+                                )
+                        ),
+
+                        """
+                        {
+                            "firstName": "UpdatedAdmin",
+                            "phone": "+12025550123"
+                        }
+                        """,
+
+                        correlationId
+                );
+
+                assertEquals(
+                        memberId,
+                        updated.id()
+                );
+
+                assertEquals(
+                        "UpdatedAdmin",
+                        updated.firstName()
+                );
+
+                assertEquals(
+                        originalVersion + 1,
+                        updated.version()
+                );
+
+                // Independently verify committed profile data.
+                var after = owner.queryForMap("""
+                    SELECT first_name, last_name, phone,
+                           username, email, identity_issuer,
+                           subject_ref, status, mfa_status,
+                           version, epoch
+                    FROM company_user
+                    WHERE id = ?
+                    """,
+                        memberId
+                );
+
+                assertEquals(
+                        "UpdatedAdmin",
+                        after.get("first_name")
+                );
+
+                assertEquals(
+                        "+12025550123",
+                        after.get("phone")
+                );
+
+                // All identity, lifecycle and authorization-related
+                // fields must remain unchanged during self-edit.
+                for (String field : List.of(
+                        "last_name",
+                        "username",
+                        "email",
+                        "identity_issuer",
+                        "subject_ref",
+                        "status",
+                        "mfa_status",
+                        "epoch"
+                )) {
+
+                    assertEquals(
+                            before.get(field),
+                            after.get(field),
+                            field
+                    );
+                }
+
+                // The protected primary administrator binding
+                // must remain exactly as it was before editing.
+                var bindingAfter = owner.queryForMap("""
+                    SELECT *
+                    FROM user_role
+                    WHERE id = ?
+                    """,
+                        fixture.bindingId()
+                );
+
+                assertEquals(
+                        bindingBefore,
+                        bindingAfter
+                );
+
+                // Self-edit audit evidence must identify the
+                // authenticated administrator as both actor and target.
+                assertEquals(
+                        1,
+                        owner.queryForObject("""
+                            SELECT count(*)
+                            FROM audit_log
+                            WHERE correlation_id = ?
+                              AND bank_id = ?
+                              AND company_id = ?
+                              AND actor_ref = ?
+                              AND target_ref = ?
+                              AND action =
+                                  'COMPANY_USER_PROFILE_UPDATED'
+                              AND outcome = 'SUCCESS'
+                            """,
+                                Integer.class,
+                                correlationId,
+                                bank,
+                                foreign,
+                                memberId.toString(),
+                                memberId.toString()
+                        )
+                );
+
+            } finally {
+
+                // Restore the normal test authorization adapter,
+                // even if the profile update or an assertion fails.
+                useProductionAuthority.set(false);
+
+                // TEST FIXTURE CLEANUP ONLY:
+                // The temporary administrator is removed by withPrimaryAdmin().
+                // Remove the profile audit generated by this specific test first
+                // so that it cannot contaminate subsequent rollback tests.
+                owner.update("""
+        DELETE FROM audit_log
+        WHERE correlation_id = ?
+          AND bank_id = ?
+          AND company_id = ?
+          AND target_ref = ?
+          AND action = 'COMPANY_USER_PROFILE_UPDATED'
+        """,
+                        correlationId,
+                        bank,
+                        foreign,
+                        memberId.toString()
+                );
+            }
+        });
+    }
+    /**
+     * Verifies concurrent profile maintenance when the target
+     * member is also the authenticated primary administrator.
+     *
+     * Unlike ordinary member concurrency tests, this scenario
+     * exercises the actual production authorization row locks.
+     */
+    @Test
+    void concurrentAdministratorSelfEditRejectsStaleVersion() {
+
+        withPrimaryAdmin(fixture -> {
+
+            UUID memberId = fixture.memberId();
+
+            UUID firstCorrelation = UUID.randomUUID();
+            UUID secondCorrelation = UUID.randomUUID();
+
+            // Capture the same authenticated administrator
+            // for both independent request transactions.
+            var authentication = SecurityContextHolder
+                    .getContext()
+                    .getAuthentication();
+
+            assertNotNull(authentication);
+
+            long originalVersion = owner.queryForObject("""
+            SELECT version
+            FROM company_user
+            WHERE id = ?
+            """,
+                    Long.class,
+                    memberId
+            );
+
+            String originalTag =
+                    ProfilePatch.tag(memberId, originalVersion);
+
+            ProfileService profileService =
+                    context.getBean(ProfileService.class);
+
+            // Exercise real database-backed authorization.
+            useProductionAuthority.set(true);
+
+            try {
+
+                assertDoesNotThrow(() -> {
+
+                    try (var executor =
+                                 Executors.newSingleThreadExecutor()) {
+
+                        var firstTransaction =
+                                authorityTransaction();
+
+                        firstTransaction.setTimeout(25);
+
+                        var workerPid =
+                                new CompletableFuture<Integer>();
+
+                        // TRANSACTION A:
+                        // Acquire the production authorization locks
+                        // before allowing the competing request to run.
+                        Future<Integer> second = firstTransaction.execute(
+                                status -> {
+
+                                    runtime.execute("""
+                                    SET LOCAL lock_timeout = '12s'
+                                    """);
+
+                                    productionAuthority()
+                                            .requireCreationScope();
+
+                                    int firstPid = runtime.queryForObject(
+                                            "SELECT pg_backend_pid()",
+                                            Integer.class
+                                    );
+
+                                    // TRANSACTION B:
+                                    // Execute the competing profile update
+                                    // on a separate worker thread.
+                                    var worker = executor.submit(() -> {
+
+                                        // Authentication is thread-local.
+                                        // Explicitly establish it here.
+                                        var securityContext =
+                                                SecurityContextHolder
+                                                        .createEmptyContext();
+
+                                        securityContext.setAuthentication(
+                                                authentication
+                                        );
+
+                                        SecurityContextHolder.setContext(
+                                                securityContext
+                                        );
+
+                                        try {
+
+                                            var secondTransaction =
+                                                    authorityTransaction();
+
+                                            secondTransaction.setTimeout(25);
+
+                                            return secondTransaction.execute(
+                                                    secondStatus -> {
+
+                                                        runtime.execute("""
+                                                        SET LOCAL
+                                                        lock_timeout = '12s'
+                                                        """);
+
+                                                        workerPid.complete(
+                                                                runtime.queryForObject(
+                                                                        "SELECT pg_backend_pid()",
+                                                                        Integer.class
+                                                                )
+                                                        );
+
+                                                        profileService.update(
+                                                                memberId,
+                                                                List.of(originalTag),
+                                                                """
+                                                                {"firstName":"Bob"}
+                                                                """,
+                                                                secondCorrelation
+                                                        );
+
+                                                        return 200;
+                                                    }
+                                            );
+
+                                        } catch (MemberCommandException exception) {
+
+                                            // The competing request should
+                                            // fail with a stale precondition.
+                                            if (exception.getStatus() == 412) {
+                                                return 412;
+                                            }
+
+                                            throw exception;
+
+                                        } finally {
+
+                                            SecurityContextHolder.clearContext();
+                                        }
+                                    });
+
+                                    // Confirm actual lock contention rather
+                                    // than relying on arbitrary sleep times.
+                                    assertDoesNotThrow(() ->
+                                            awaitBlockedBy(
+                                                    workerPid.get(
+                                                            5,
+                                                            TimeUnit.SECONDS
+                                                    ),
+                                                    firstPid
+                                            )
+                                    );
+
+                                    // Attempt the first administrator's
+                                    // profile update while B is waiting.
+                                    profileService.update(
+                                            memberId,
+                                            List.of(originalTag),
+                                            """
+                                            {"firstName":"Alice"}
+                                            """,
+                                            firstCorrelation
+                                    );
+
+                                    return worker;
+                                }
+                        );
+
+                        // Transaction A has committed at this point.
+                        // The competing request must now reject v1.
+                        assertEquals(
+                                412,
+                                second.get(30, TimeUnit.SECONDS)
+                        );
+                    }
+                });
+
+                // Exactly one profile modification must persist.
+                var persisted = owner.queryForMap("""
+                SELECT first_name, version, epoch
+                FROM company_user
+                WHERE id = ?
+                """,
+                        memberId
+                );
+
+                assertEquals(
+                        "Alice",
+                        persisted.get("first_name")
+                );
+
+                assertEquals(
+                        originalVersion + 1,
+                        ((Number) persisted.get("version")).longValue()
+                );
+
+                // Contact profile editing must not advance epoch.
+                assertEquals(
+                        1L,
+                        ((Number) persisted.get("epoch")).longValue()
+                );
+
+                // Only the successful transaction may produce
+                // a committed success audit record.
+                assertEquals(
+                        1,
+                        count(
+                                "audit_log",
+                                "correlation_id",
+                                firstCorrelation
+                        )
+                );
+
+                assertEquals(
+                        0,
+                        count(
+                                "audit_log",
+                                "correlation_id",
+                                secondCorrelation
+                        )
+                );
+
+            } finally {
+
+                useProductionAuthority.set(false);
+
+                // TEST FIXTURE CLEANUP ONLY:
+                // Remove audit evidence belonging exclusively
+                // to these temporary integration-test operations.
+                owner.update("""
+                DELETE FROM audit_log
+                WHERE bank_id = ?
+                  AND company_id = ?
+                  AND target_ref = ?
+                  AND correlation_id IN (?, ?)
+                  AND action = 'COMPANY_USER_PROFILE_UPDATED'
+                """,
+                        bank,
+                        foreign,
+                        memberId.toString(),
+                        firstCorrelation,
+                        secondCorrelation
+                );
+            }
+        });
     }
 
 }

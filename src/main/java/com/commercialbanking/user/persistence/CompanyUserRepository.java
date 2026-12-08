@@ -65,19 +65,27 @@ public interface CompanyUserRepository
     Optional<UUID> lockActiveCompany(
             @Param("companyId") UUID companyId);
     /**
-     * Revalidates the authenticated administrator's local
-     * membership and MFA enrollment under a shared row lock.
+     * Revalidates and locks the authenticated administrator's
+     * membership and MFA enrollment until the command completes.
+     *
+     * Acquire a write-compatible row lock before profile editing
+     * to prevent concurrent administrator self-edit transactions
+     * from acquiring shared locks and attempting lock upgrades.
+     *
+     * Commands using the same administrator are serialized.
+     * Company and primary role authorization remain protected
+     * by their existing shared locks.
      */
     @Query(value = """
-        SELECT cu.id
-        FROM public.company_user cu
-        WHERE cu.company_id = :companyId
-          AND cu.identity_issuer = :issuer
-          AND cu.subject_ref = :subject
-          AND cu.status = 'ACTIVE'
-          AND cu.mfa_status = 'ENROLLED'
-        FOR SHARE OF cu
-        """, nativeQuery = true)
+    SELECT cu.id
+    FROM public.company_user cu
+    WHERE cu.company_id = :companyId
+      AND cu.identity_issuer = :issuer
+      AND cu.subject_ref = :subject
+      AND cu.status = 'ACTIVE'
+      AND cu.mfa_status = 'ENROLLED'
+    FOR NO KEY UPDATE OF cu
+    """, nativeQuery = true)
     Optional<UUID> lockActiveMember(
             @Param("companyId") UUID companyId,
             @Param("issuer") String issuer,

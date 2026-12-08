@@ -15,6 +15,7 @@ import java.util.Objects;
 import java.util.UUID;
 import com.commercialbanking.audit.api.AccountTypeMaintainedAudit;
 import com.commercialbanking.audit.api.CompanyUserCreatedAudit;
+import com.commercialbanking.audit.api.ProfileAudit;
 /**
  * Shared application service for appending successful
  * business mutation audit events.
@@ -144,4 +145,42 @@ public class AuditWriter implements AuditPort {
                         + "into current transaction"
         );
     }
+    /**
+     * Appends successful company user profile maintenance evidence.
+     *
+     * The caller must already have an active database transaction.
+     * Audit persistence failure must prevent the associated
+     * profile modification from committing.
+     *
+     * @param event immutable profile maintenance audit evidence
+     */
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void appendProfileSuccess(ProfileAudit event) {
+
+        // Audit evidence must be available before persistence.
+        Objects.requireNonNull(
+                event,
+                "Profile maintenance audit event is required"
+        );
+
+        // Generate the audit identifier on the server,
+        // following the existing shared audit convention.
+        UUID auditId = UUID.randomUUID();
+
+        // Insert audit evidence in the caller's transaction.
+        // Do not suppress database exceptions.
+        auditLogRepository.insertProfile(
+                auditId,
+                event
+        );
+
+        // Insertion does not guarantee that the enclosing
+        // business transaction has successfully committed.
+        log.debug(
+                "Company user profile maintenance audit inserted "
+                        + "into current transaction"
+        );
+    }
+
 }

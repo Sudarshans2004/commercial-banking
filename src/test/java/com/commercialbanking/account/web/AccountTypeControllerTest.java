@@ -72,7 +72,12 @@ import static org.springframework.test.web.servlet.result
 @TestPropertySource(properties = {
         "app.identity.bank-staff.issuer-uri=https://keycloak/realms/bank-staff",
         "app.identity.company.issuer-uri=https://keycloak/realms/company",
-        "app.identity.audience=commercial-banking-api"
+        "app.identity.audience=commercial-banking-api",
+
+        // Isolate MVC and route authorization tests from live
+        // identity event integration and Redis-backed sessions.
+        // Session enforcement is verified in dedicated security tests.
+        "app.identity.events.enabled=false"
 })
 class AccountTypeControllerTest {
 
