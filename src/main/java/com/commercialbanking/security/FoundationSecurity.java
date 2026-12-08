@@ -46,6 +46,8 @@ import java.util.Optional;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.authorization.AuthorizationDecision;
 
 /**
  * Shared security configuration for the Commercial Banking application.
@@ -60,6 +62,15 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Configuration(proxyBeanMethods = false)
 public class FoundationSecurity {
+    /**
+     * Controls whether company user profile maintenance is enabled.
+     *
+     * Disabled by default until authorization, concurrency,
+     * audit rollback and runtime session checks are verified.
+     */
+    @Value("${app.company.profile-patch-enabled:false}")
+    private boolean profilePatchEnabled;
+
 
     // Both banking authentication and logout reuse the same
 // JWT decoder and its underlying signing-key cache.
@@ -697,6 +708,35 @@ public class FoundationSecurity {
                                         HttpMethod.POST,
                                         "/api/v1/company/users"
                                 ).access(companyOnly)
+                        /*
+                         * A11 - Company user contact profile maintenance.
+                         *
+                         * The endpoint remains disabled until the feature flag
+                         * is explicitly enabled.
+                         *
+                         * When enabled, only authenticated company realm
+                         * identities may access the endpoint.
+                         *
+                         * ProfileService independently validates administrator
+                         * authority, tenant scope and business rules.
+                         */
+                        .requestMatchers(
+                                HttpMethod.PATCH,
+                                "/api/v1/company/users/{id}"
+                        ).access((authentication, context) -> {
+
+                            // Deny access while profile maintenance is disabled.
+                            if (!profilePatchEnabled) {
+                                return new AuthorizationDecision(false);
+                            }
+
+                            // Reuse the existing company realm authorization.
+                            return companyOnly.authorize(
+                                    authentication,
+                                    context
+                            );
+                        })
+
 
                         /*
                          * Deny all other routes until they have

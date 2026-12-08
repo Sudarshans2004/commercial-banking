@@ -9,6 +9,7 @@ import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import com.commercialbanking.audit.api.CompanyUserCreatedAudit;
+import com.commercialbanking.audit.api.ProfileAudit;
 
 /**
  * Append-only persistence repository for audit evidence.
@@ -293,5 +294,108 @@ public class AuditLogRepository {
             );
         }
     }
+    /**
+     * Inserts append-only audit evidence for a successful
+     * company user profile modification.
+     *
+     * Tenant, actor and target information must originate
+     * from the authorized application service.
+     *
+     * Actual contact values are intentionally excluded
+     * from before_state and after_state.
+     *
+     * Database failures must propagate to the enclosing
+     * profile maintenance transaction.
+     *
+     * @param auditId server-generated audit identifier
+     * @param event immutable profile maintenance audit evidence
+     */
+    public void insertProfile(
+            UUID auditId,
+            ProfileAudit event
+    ) {
+
+        int insertedRows = jdbcTemplate.update(
+                """
+                INSERT INTO public.audit_log (
+                    id,
+                    bank_id,
+                    company_id,
+                    actor_ref,
+                    event_at,
+                    action,
+                    target_type,
+                    target_ref,
+                    outcome,
+                    reason,
+                    correlation_id,
+                    hold_ref,
+                    before_state,
+                    after_state
+                )
+                VALUES (
+                    ?,
+                    ?,
+                    ?,
+                    ?,
+                    ?,
+                    'COMPANY_USER_PROFILE_UPDATED',
+                    'COMPANY_USER',
+                    ?,
+                    'SUCCESS',
+                    'Company member contact profile updated',
+                    ?,
+                    NULL,
+                    jsonb_build_object(
+                        'version', CAST(? AS bigint)
+                    ),
+                    jsonb_build_object(
+                        'version', CAST(? AS bigint),
+                        'firstNameChanged', CAST(? AS boolean),
+                        'lastNameChanged', CAST(? AS boolean),
+                        'phoneChanged', CAST(? AS boolean)
+                    )
+                )
+                """,
+
+                // Audit identity and authorized tenant scope.
+                auditId,
+                event.bank(),
+                event.company(),
+
+                // Administrator responsible for the modification.
+                event.actor(),
+
+                // Store the trusted event timestamp in UTC.
+                event.at().atOffset(ZoneOffset.UTC),
+
+                // The existing target_ref column stores IDs as text.
+                event.member().toString(),
+
+                // Request traceability.
+                event.correlation(),
+
+                // Entity version before profile modification.
+                event.previous(),
+
+                // Persisted version after Hibernate flush.
+                event.current(),
+
+                // Record changed fields without exposing contact values.
+                event.first(),
+                event.last(),
+                event.phone()
+        );
+
+        // Exactly one audit record must be inserted.
+        // Any unexpected result must fail the business transaction.
+        if (insertedRows != 1) {
+
+            throw new IllegalStateException(
+                    "Company user profile maintenance audit insertion failed"
+            );
+        }
+    }
+
 
 }

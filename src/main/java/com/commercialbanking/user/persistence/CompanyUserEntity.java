@@ -149,7 +149,32 @@ public class CompanyUserEntity {
     }
 
     public String getReason() {
-        return reason;
+        return reason;}
+    /**
+     * Updates the permitted contact information of a company user.
+     *
+     * The application service must validate the request,
+     * verify authorization and resolve omitted fields
+     * before invoking this method.
+     *
+     * Identity, lifecycle, permissions and epoch must remain unchanged.
+     * Hibernate manages the version increment through @Version.
+     */
+    public void editContact(
+            String first,
+            String last,
+            String number,
+            Instant now
+    ) {
+
+        // Update only the permitted profile fields.
+        this.firstName = first;
+        this.lastName = last;
+        this.phone = number;
+
+        // Record the timestamp of the profile modification.
+        this.updatedAt = now;
     }
+
 
 }

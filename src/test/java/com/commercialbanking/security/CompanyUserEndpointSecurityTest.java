@@ -49,11 +49,19 @@ import static org.springframework.test.web.servlet.request
 
 import static org.springframework.test.web.servlet.result
         .MockMvcResultMatchers.*;
+import com.commercialbanking.user.application.ProfileService;
+import com.commercialbanking.user.application.ProfilePatch;
+import com.commercialbanking.user.application.MemberCommandException;
+import com.commercialbanking.user.web.ProfileController;
+import java.nio.charset.StandardCharsets;
 
 @SpringJUnitWebConfig(
         CompanyUserEndpointSecurityTest.TestConfiguration.class
 )
 @TestPropertySource(properties = {
+
+        // Enable D2.3 only inside this test context.
+        "app.company.profile-patch-enabled=true",
 
         "app.identity.bank-staff.issuer-uri=https://identity.example/bank-staff",
 
@@ -61,8 +69,7 @@ import static org.springframework.test.web.servlet.result
 
         "app.identity.audience=commercial-banking-api",
 
-        // Isolate endpoint authorization from external
-        // session infrastructure in this test class.
+        // Isolate endpoint security from external session infrastructure.
         "app.identity.events.enabled=false"
 })
 class CompanyUserEndpointSecurityTest {
@@ -95,6 +102,9 @@ class CompanyUserEndpointSecurityTest {
     @Autowired
     private CompanyUserMemberService memberService;
 
+    @Autowired
+    private ProfileService profileService;
+
     private MockMvc mvc;
 
 
@@ -103,7 +113,8 @@ class CompanyUserEndpointSecurityTest {
 
         // Spring reuses the application context.
         // Reset mocks to isolate every test execution.
-        reset(listService, memberService);
+        // Reset all application service mocks between test executions.
+        reset(listService, memberService, profileService);
 
         mvc = MockMvcBuilders
 
@@ -546,8 +557,109 @@ class CompanyUserEndpointSecurityTest {
         verifyNoInteractions(listService);
     }
     @Test
-    void keepsUndevelopedLifecycleOperationsBlocked()
+    void rejectsUnauthenticatedProfileUpdate()
             throws Exception {
+
+        mvc.perform(patch(DETAIL_PATH)
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .contentType("application/json")
+
+                        .content("{\"firstName\":\"Ada\"}"))
+
+                .andExpect(status().isUnauthorized())
+
+                .andExpect(header().string(
+                        "WWW-Authenticate",
+                        "Bearer"
+                ))
+
+                .andExpect(jsonPath("$.error.code")
+                        .value("AUTHENTICATION_REQUIRED"))
+
+                .andExpect(jsonPath("$.error.correlationId")
+                        .value(CORRELATION_ID));
+
+        // Authentication must fail before any business execution.
+        verifyNoInteractions(
+                listService,
+                memberService,
+                profileService
+        );
+    }
+    @Test
+    void rejectsBankStaffFromProfileUpdate()
+            throws Exception {
+
+        mvc.perform(patch(DETAIL_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(BANK_ISSUER)
+                                .subject("bank-admin-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .contentType("application/json")
+
+                        .content("{\"firstName\":\"Ada\"}"))
+
+                .andExpect(status().isForbidden())
+
+                .andExpect(jsonPath("$.error.code")
+                        .value("ACTION_FORBIDDEN"))
+
+                .andExpect(jsonPath("$.error.correlationId")
+                        .value(CORRELATION_ID));
+
+        // Bank realm identities must not reach the
+        // company profile maintenance service.
+        verifyNoInteractions(
+                listService,
+                memberService,
+                profileService
+        );
+    }
+    @Test
+    void permitsCompanyIdentityToUpdateProfile()
+            throws Exception {
+
+        UUID memberId = UUID.fromString(MEMBER_ID);
+
+        UUID correlationId = UUID.fromString(CORRELATION_ID);
+
+        String previousTag = ProfilePatch.tag(memberId, 1L);
+
+        String updatedTag = ProfilePatch.tag(memberId, 2L);
+
+        String body = """
+            {
+                "firstName": "Ada"
+            }
+            """;
+
+        // Simulate a successful transactional profile update.
+        var updatedMember = new CompanyUserSummary(
+                memberId,
+                "Ada",
+                "Smith",
+                "emma.smith",
+                "ACTIVE",
+                2L
+        );
+
+        when(profileService.update(
+                memberId,
+                List.of(previousTag),
+                body,
+                correlationId
+        )).thenReturn(updatedMember);
 
         mvc.perform(patch(DETAIL_PATH)
 
@@ -555,23 +667,494 @@ class CompanyUserEndpointSecurityTest {
                                 .issuer(COMPANY_ISSUER)
                                 .subject("company-admin-101")))
 
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .header("If-Match", previousTag)
+
                         .contentType("application/json")
 
-                        .content("""
-                            {
-                                "status": "SUSPENDED"
-                            }
-                            """))
+                        .content(body))
+
+                .andExpect(status().isOk())
+
+                // The response must contain the updated version's ETag.
+                .andExpect(header().string(
+                        "ETag",
+                        updatedTag
+                ))
+
+                .andExpect(jsonPath("$.data.id")
+                        .value(MEMBER_ID))
+
+                .andExpect(jsonPath("$.data.firstName")
+                        .value("Ada"))
+
+                .andExpect(jsonPath("$.data.lastName")
+                        .value("Smith"))
+
+                .andExpect(jsonPath("$.data.version")
+                        .value(2))
+
+                .andExpect(jsonPath("$.meta.correlationId")
+                        .value(CORRELATION_ID));
+
+        // Verify that the controller forwarded all request
+        // information correctly to the application service.
+        verify(profileService).update(
+                memberId,
+                List.of(previousTag),
+                body,
+                correlationId
+        );
+
+        verifyNoInteractions(listService, memberService);
+    }
+    @Test
+    void rejectsProfileUpdateWithoutAdministratorAuthority()
+            throws Exception {
+
+        UUID memberId = UUID.fromString(MEMBER_ID);
+
+        String tag = ProfilePatch.tag(memberId, 1L);
+
+        String body = "{\"firstName\":\"Ada\"}";
+
+        // Simulate rejection by the database-backed
+        // Company Admin authorization mechanism.
+        when(profileService.update(
+                any(),
+                any(),
+                any(),
+                any()
+        )).thenThrow(new AccessDeniedException(
+                "Company administrator authority is required"
+        ));
+
+        mvc.perform(patch(DETAIL_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(COMPANY_ISSUER)
+                                .subject("ordinary-company-user")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .header("If-Match", tag)
+
+                        .contentType("application/json")
+
+                        .content(body))
 
                 .andExpect(status().isForbidden())
 
                 .andExpect(jsonPath("$.error.code")
                         .value("ACTION_FORBIDDEN"));
 
-        // Adding GET authorization must not accidentally
-        // expose future member lifecycle operations.
+        // Authentication and realm validation alone must
+        // not grant administrator authority.
+        verify(profileService).update(
+                memberId,
+                List.of(tag),
+                body,
+                UUID.fromString(CORRELATION_ID)
+        );
+
         verifyNoInteractions(listService, memberService);
     }
+    @Test
+    void returns428WhenIfMatchIsMissing()
+            throws Exception {
+
+        UUID memberId = UUID.fromString(MEMBER_ID);
+
+        String body = "{\"firstName\":\"Ada\"}";
+
+        // Delegate the precondition check to the real validator
+        // without executing database-dependent service logic.
+        when(profileService.update(
+                any(),
+                any(),
+                any(),
+                any()
+        )).thenAnswer(invocation -> {
+
+            ProfilePatch.check(
+                    invocation.getArgument(1),
+                    invocation.getArgument(0),
+                    1L
+            );
+
+            throw new AssertionError(
+                    "Missing If-Match should have been rejected"
+            );
+        });
+
+        mvc.perform(patch(DETAIL_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(COMPANY_ISSUER)
+                                .subject("company-admin-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .contentType("application/json")
+
+                        .content(body))
+
+                .andExpect(status().is(428))
+
+                .andExpect(jsonPath("$.error.code")
+                        .value("PRECONDITION_REQUIRED"))
+
+                .andExpect(jsonPath("$.error.correlationId")
+                        .value(CORRELATION_ID));
+
+        // Missing headers must reach the service as an empty list.
+        verify(profileService).update(
+                memberId,
+                List.of(),
+                body,
+                UUID.fromString(CORRELATION_ID)
+        );
+    }
+    @Test
+    void returns412WhenIfMatchIsStale()
+            throws Exception {
+
+        UUID memberId = UUID.fromString(MEMBER_ID);
+
+        String staleTag = ProfilePatch.tag(memberId, 1L);
+
+        String body = "{\"firstName\":\"Ada\"}";
+
+        // Simulate a stale concurrency precondition.
+        when(profileService.update(
+                any(),
+                any(),
+                any(),
+                any()
+        )).thenThrow(ProfilePatch.stale());
+
+        mvc.perform(patch(DETAIL_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(COMPANY_ISSUER)
+                                .subject("company-admin-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .header("If-Match", staleTag)
+
+                        .contentType("application/json")
+
+                        .content(body))
+
+                .andExpect(status().isPreconditionFailed())
+
+                .andExpect(jsonPath("$.error.code")
+                        .value("PRECONDITION_FAILED"))
+
+                .andExpect(jsonPath("$.error.correlationId")
+                        .value(CORRELATION_ID));
+
+        verify(profileService).update(
+                memberId,
+                List.of(staleTag),
+                body,
+                UUID.fromString(CORRELATION_ID)
+        );
+    }
+    @ParameterizedTest
+    @ValueSource(ints = {
+            400,
+            404,
+            409,
+            422
+    })
+    void mapsProfileBusinessExceptions(int httpStatus)
+            throws Exception {
+
+        UUID memberId = UUID.fromString(MEMBER_ID);
+
+        String tag = ProfilePatch.tag(memberId, 1L);
+
+        // Use the existing business exceptions where available.
+        MemberCommandException failure = switch (httpStatus) {
+
+            case 400 -> new MemberCommandException(
+                    400,
+                    "REQUEST_MALFORMED",
+                    "Invalid profile request."
+            );
+
+            case 404 -> MemberCommandException.notFound();
+
+            case 409 -> new MemberCommandException(
+                    409,
+                    "STATE_CONFLICT",
+                    "Member state does not allow profile editing."
+            );
+
+            case 422 -> MemberCommandException.invalid();
+
+            default -> throw new IllegalArgumentException(
+                    "Unsupported test status"
+            );
+        };
+
+        when(profileService.update(
+                any(),
+                any(),
+                any(),
+                any()
+        )).thenThrow(failure);
+
+        mvc.perform(patch(DETAIL_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(COMPANY_ISSUER)
+                                .subject("company-admin-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .header("If-Match", tag)
+
+                        .contentType("application/json")
+
+                        .content("{\"firstName\":\"Ada\"}"))
+
+                .andExpect(status().is(httpStatus))
+
+                .andExpect(jsonPath("$.error.code")
+                        .value(failure.getCode()))
+
+                .andExpect(jsonPath("$.error.correlationId")
+                        .value(CORRELATION_ID));
+
+        // A failed operation must still pass through the
+        // centralized company user exception handler.
+        verify(profileService).update(
+                eq(memberId),
+                eq(List.of(tag)),
+                anyString(),
+                eq(UUID.fromString(CORRELATION_ID))
+        );
+    }
+
+    @Test
+    void rejectsProtectedLifecycleModification()
+            throws Exception {
+
+        String body = """
+            {
+                "status": "SUSPENDED"
+            }
+            """;
+
+        // The PATCH endpoint is now enabled, but lifecycle
+        // modification is still prohibited by the service.
+        when(profileService.update(
+                any(),
+                any(),
+                any(),
+                any()
+        )).thenThrow(new AccessDeniedException(
+                "Protected member field"
+        ));
+
+        mvc.perform(patch(DETAIL_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(COMPANY_ISSUER)
+                                .subject("company-admin-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .header(
+                                "If-Match",
+                                ProfilePatch.tag(
+                                        UUID.fromString(MEMBER_ID),
+                                        1L
+                                )
+                        )
+
+                        .contentType("application/json")
+
+                        .content(body))
+
+                .andExpect(status().isForbidden())
+
+                .andExpect(jsonPath("$.error.code")
+                        .value("ACTION_FORBIDDEN"))
+
+                .andExpect(jsonPath("$.error.correlationId")
+                        .value(CORRELATION_ID));
+
+        // Realm authorization allows the request to reach
+        // the service, where the protected operation is rejected.
+        verify(profileService).update(
+                eq(UUID.fromString(MEMBER_ID)),
+                anyList(),
+                eq(body),
+                eq(UUID.fromString(CORRELATION_ID))
+        );
+
+        verifyNoInteractions(listService, memberService);
+    }
+    /**
+     * Malformed UTF-8 must be rejected before invoking
+     * the profile maintenance application service.
+     */
+    @Test
+    void rejectsMalformedUtf8ProfileRequest()
+            throws Exception {
+
+        UUID memberId = UUID.fromString(MEMBER_ID);
+
+        // Construct an otherwise valid JSON request.
+        byte[] body = "{\"firstName\":\"X\"}"
+                .getBytes(StandardCharsets.UTF_8);
+
+        // Replace the ASCII character with an incomplete
+        // UTF-8 multibyte sequence.
+        for (int i = 0; i < body.length; i++) {
+
+            if (body[i] == 'X') {
+                body[i] = (byte) 0xC3;
+                break;
+            }
+        }
+
+        mvc.perform(patch(DETAIL_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(COMPANY_ISSUER)
+                                .subject("company-admin-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .header(
+                                "If-Match",
+                                ProfilePatch.tag(memberId, 1L)
+                        )
+
+                        .contentType("application/json")
+
+                        .content(body))
+
+                .andExpect(status().isBadRequest())
+
+                .andExpect(jsonPath("$.error.code")
+                        .value("REQUEST_MALFORMED"))
+
+                .andExpect(jsonPath("$.error.correlationId")
+                        .value(CORRELATION_ID));
+
+        // Invalid encoding must never reach business logic
+        // or initiate a profile update transaction.
+        verifyNoInteractions(
+                profileService,
+                listService,
+                memberService
+        );
+    }
+    /**
+     * Strict UTF-8 decoding must continue to support
+     * legitimate international names without modification.
+     */
+    @Test
+    void acceptsValidUtf8ProfileRequest()
+            throws Exception {
+
+        UUID memberId = UUID.fromString(MEMBER_ID);
+
+        UUID correlationId =
+                UUID.fromString(CORRELATION_ID);
+
+        String previousTag =
+                ProfilePatch.tag(memberId, 1L);
+
+        String body =
+                "{\"firstName\":\"Jos\u00E9\"}";
+
+        // Simulate a successful update while preserving
+        // the original international characters.
+        var updatedMember = new CompanyUserSummary(
+                memberId,
+                "Jos\u00E9",
+                "Smith",
+                "emma.smith",
+                "ACTIVE",
+                2L
+        );
+
+        when(profileService.update(
+                memberId,
+                List.of(previousTag),
+                body,
+                correlationId
+        )).thenReturn(updatedMember);
+
+        mvc.perform(patch(DETAIL_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(COMPANY_ISSUER)
+                                .subject("company-admin-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .header("If-Match", previousTag)
+
+                        .contentType("application/json")
+
+                        .content(
+                                body.getBytes(
+                                        StandardCharsets.UTF_8
+                                )
+                        ))
+
+                .andExpect(status().isOk())
+
+                .andExpect(jsonPath("$.data.firstName")
+                        .value("Jos\u00E9"))
+
+                .andExpect(header().string(
+                        "ETag",
+                        ProfilePatch.tag(memberId, 2L)
+                ));
+
+        // Verify that decoding preserved the original JSON.
+        verify(profileService).update(
+                memberId,
+                List.of(previousTag),
+                body,
+                correlationId
+        );
+    }
+
 
 
     // Add the test methods here.
@@ -588,6 +1171,8 @@ class CompanyUserEndpointSecurityTest {
             // Use the actual company user controllers.
             CompanyUserListController.class,
             CompanyUserMemberController.class,
+            ProfileController.class,
+
 
             // Preserve existing module error handling.
             CompanyUserListErrors.class
@@ -616,6 +1201,13 @@ class CompanyUserEndpointSecurityTest {
         JsonMapper jsonMapper() {
 
             return JsonMapper.builder().build();
+        }
+        @Bean
+        ProfileService profileService() {
+
+            // Use the real controller and security configuration,
+            // but isolate the application service from its dependencies.
+            return mock(ProfileService.class);
         }
     }
 }

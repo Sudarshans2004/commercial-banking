@@ -42,4 +42,15 @@ public interface AuditPort {
     void appendCompanyUserCreationSuccess(
             CompanyUserCreatedAudit event
     );
+    /**
+     * Appends successful company user profile maintenance evidence.
+     *
+     * Must participate in the existing profile update transaction
+     * so that the profile modification and its audit record
+     * commit or roll back together.
+     *
+     * @param event immutable profile maintenance audit evidence
+     */
+    void appendProfileSuccess(ProfileAudit event);
+
 }

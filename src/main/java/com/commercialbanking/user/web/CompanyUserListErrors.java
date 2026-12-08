@@ -30,15 +30,21 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Centralized exception handling for company user
- * listing, creation and detail retrieval.
+ * Centralized exception handling for company user administration.
  *
- * Restricted to user administration controllers to
- * avoid interfering with other modules' error handling.
+ * Supports user listing, creation, detail retrieval
+ * and contact profile maintenance.
+ *
+ * Restricted to company user administration controllers
+ * to avoid interfering with other modules' error handling.
+ *
+ * All supported business failures use a consistent
+ * error response structure and request correlation ID.
  */
 @RestControllerAdvice(assignableTypes = {
         CompanyUserListController.class,
-        CompanyUserMemberController.class
+        CompanyUserMemberController.class,
+        ProfileController.class
 })
 public class CompanyUserListErrors {
     private static final Logger log =

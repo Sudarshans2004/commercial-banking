@@ -1,11 +1,11 @@
 # Developer Synchronization and Implementation Status
 
 - **Project:** US Commercial Banking Administration and Entitlement Management System
-- **Last Updated:** 7 December 2026
+- **Last Updated:** 9 December 2026
 - **Release:** 1.0 — Core Administration Modules
 - **Architecture:** Modular Monolith
 - **Development Team:** Developer 1 and Developer 2
-- **Current Status:** Active Development — Final Review and Integration Pending
+- **Current Status:** Active Development — D2.2 integrated; D2.3 local regression passed; review and integration pending
 
 ---
 
@@ -51,23 +51,16 @@ All development must follow the approved SRS, HLD, LLD, ER diagram, API specific
 
 ### 2.2 Current Git Information
 
-| Parameter | Current Status |
+| Parameter | Last verified status (8 December 2026) |
 |---|---|
-| Active branch | feature/security |
-| Last verified HEAD | 28b0a7c |
-| Last locally recorded origin/dev | 28b0a7c |
-| Last locally recorded origin/feature/security | d8c2cfe |
-| Branch position | Ahead of origin/feature/security by 3 commits |
-| Implementation changes | Uncommitted |
-| Existing development stash | Retained |
-| Final commit | Pending |
-| Pull request to dev | Pending |
+| Developer 1 last known remote feature branch | `origin/feature/security` — `d7eac0b` |
+| Shared integration branch | `origin/dev` — `8c00864` |
+| Bank administration and account product integration | PR #8, merge `88e75db` |
+| Account product implementation commit | `22591e2` |
+| Documentation/synchronization commit | `a056d2d` |
+| Developer 1 current local HEAD, working tree and stash | Not reverified; request confirmation from Developer 1 |
 
-The existing stash is:
-
-`Dev1 P4 account management before session management integration`
-
-Do not drop the stash until the current implementation has been reviewed, committed and safely integrated.
+The previous P4 working-tree and stash records (7 December) are historical, not current Git status. Preserve any remaining backup stash until its owner confirms it is no longer needed.
 
 ### 2.3 Previously Integrated Development
 
@@ -127,7 +120,7 @@ Implementation status does not imply that all acceptance criteria for the corres
 
 **Task:** P4 — Account Product Catalog Implementation
 
-**Current phase:** P4.6H — Final Regression, Review, Documentation and Integration
+**Current phase:** P4 integrated through PR #8; remaining acceptance checks and next assigned task require Developer 1 confirmation.
 
 **Requirement mapping:**
 
@@ -228,6 +221,8 @@ Do not silently introduce breaking API changes.
 ---
 
 ## 3. Developer 1 — Implementation Change Inventory
+
+Historical P4 implementation inventory retained for handover. It is not a current unstaged/staged file list.
 
 ### 3.1 Account Product Application Layer
 
@@ -412,9 +407,9 @@ PostgreSQL-specific behavior is verified separately using the real PostgreSQL in
 - bank/package-info.java
 - security/package-info.java
 
-These removals are part of the pending implementation change set and require inclusion in the final review.
+These removals were recorded in the historical P4 change set. Current Git status must be verified before any further staging.
 
-### 3.12 Untracked Files Requiring Separate Review
+### 3.12 Historical Untracked Files Requiring Separate Review
 
 - Dockerfile
 - .dockerignore
@@ -440,7 +435,7 @@ Developer 2's session-management implementation has been integrated into dev thr
 | adf5eb9 | Session revocation, secure logout and shared error handling |
 | 28b0a7c | Merge of Pull Request #4 |
 
-Developer 1's current feature branch includes this integrated implementation.
+The integrated baseline also includes Redis-backed session lifecycle and Keycloak event integration (PR #7, `0a30e36`, implementation `da3dfcc`), followed by Bank Administration/P4 (PR #8) and D2.2 (PR #9).
 
 ### 4.2 Authentication and Authorization Sequence
 
@@ -495,7 +490,7 @@ Do not assign realm-admin or administrative permissions to ordinary banking user
 
 The manage-users permission is broader than session termination alone. Production least-privilege review remains mandatory.
 
-Company realm session-management configuration requires separate live verification.
+Company realm logout and rejection of the original token on company GET/PATCH routes were subsequently reported successful during D2.3; wider session-boundary and fresh-login checks remain outstanding.
 
 ### 4.5 Identity Provider Environment Variables
 
@@ -518,7 +513,7 @@ Actual credentials must remain outside source control.
 | Bank Staff secure logout | Live HTTP responses verified |
 | Post-logout credential rejection | HTTP 401 observed |
 | Fresh MFA login creates a distinct session | Pending final live verification |
-| Company realm secure logout | Pending live verification |
+| Company realm secure logout | D2.3 logout and old-token rejection reported successful |
 | Maximum 15-minute idle timeout | Final boundary verification pending |
 | Maximum 8-hour absolute timeout | Final boundary verification pending |
 | Immediate suspension-based access withdrawal | Final verification pending |
@@ -551,26 +546,23 @@ Requirement references:
 | Migration user | banking_owner |
 | Runtime user | banking_app |
 
-### 5.2 Integration Database
+### 5.2 Integration Databases
 
-| Configuration | Value |
-|---|---|
-| Database engine | PostgreSQL 18.7 |
-| Host | 127.0.0.1 |
-| Port | 5434 |
-| Database | banking_test |
-| Migration user | banking_owner |
-| Runtime user | banking_app |
-| Compose file | compose.integration.yaml |
-| Docker Compose project | commercial-banking-it |
-| Volume | integration_pgdata |
+Current repository contains two integration Compose definitions, both binding PostgreSQL to `127.0.0.1:5434`. They must not be started simultaneously on that host port.
 
-Integration database environment variables:
+| Configuration | Legacy Developer 1 | Combined/Developer 2 |
+|---|---|---|
+| Compose | `compose.integration.yaml` | `compose.it.yaml` |
+| Initialization | `dev/init-integration.sh` | `dev/init-it.sh` |
+| Logical databases | `banking_test` | `banking_shared_test`, `d21_users_test`, `d22_users_test` |
+| Test configuration | `application-integration.properties`; `IT_DB_*` | `application-test.properties`; `TEST_DB_*`, `D21_TEST_DB_*`, `D22_TEST_DB_*` |
+| PostgreSQL users | `banking_owner`, `banking_app` | `banking_owner`, `banking_app` |
 
-- IT_DB_OWNER_PASSWORD
-- IT_DB_PASSWORD
+Retain separate logical test databases where needed for fixture isolation. A single integration PostgreSQL container provisioning all required databases is the proposed joint infrastructure task, not yet implemented.
 
-The integration environment uses separate credentials and a separate PostgreSQL volume.
+Development PostgreSQL remains separate on port 5433. Never point integration tests at `banking_dev`.
+
+Local Redis uses `compose.redis.yaml`, port 6379, logical database 0 for application sessions and database 1 for integration tests. Older Developer 1/shared test defaults use port 6380; the D2.2/D2.3 Redis integration class hardcodes 6379. Standardize these settings jointly; no additional local Redis container is required for this proposal.
 
 ### 5.3 Database Safety Configuration
 
@@ -607,7 +599,7 @@ Any future schema changes must be coordinated between both developers before imp
 
 ### 6.1 Verified Automated Test Results
 
-Verification date: 7 December 2026.
+Historical Developer 1 verification date: 7 December 2026. For the latest Developer 2 and combined regression evidence, see sections 7 and 16.
 
 | Test Suite | Tests | Failures | Errors | Skipped |
 |---|---:|---:|---:|---:|
@@ -679,7 +671,7 @@ The duplicate replay did not create an additional account product record or comm
 - Prevention of new account usage involving retired products when the dependent linking functionality is implemented.
 - Complete session timeout boundary testing.
 - Fresh MFA authentication after logout.
-- Company realm logout.
+- Wider company realm session lifecycle verification (logout and old-token rejection reported successful during D2.3).
 - Integration-test identity-provider isolation.
 - Complete source-level review of the pending implementation.
 - Shared component compatibility review with Developer 2.
@@ -702,59 +694,60 @@ The duplicate replay did not create an additional account product record or comm
 - Company-side service and account access controls.
 - Shared security components assigned through coordination.
 
-### 7.2 Development Branch
+### 7.2 Development Branch and Git Status
 
-`feature/company-management`
+| Parameter | Last verified status |
+|---|---|
+| Active branch | `feature/company-management` |
+| Local HEAD / local dev / origin/dev | `8c00864` (merge PR #9) |
+| Remote feature branch | `477ce93` (D2.2 implementation) |
+| Divergence from origin/dev | 0 behind / 0 ahead at last fetch, 8 December 2026 |
+| D2.3 | Local changes; commit, push and PR pending |
 
-The latest remote and local branch positions must be obtained from Developer 2.
+The one extra commit relative to the remote feature branch was the D2.2 merge commit, not a D2.3 commit. Recheck Git after the final local changes before staging.
 
-### 7.3 Last Known Development Progress
+### 7.3 Company User Management Progress
 
 | Task | Status |
 |---|---|
-| D2.1 — Company User Listing | Previously reported implemented |
-| Company identity resolution | Previously reported implemented |
-| Company-scoped authorization | Previously reported implemented |
-| Integration with shared security | Previously reported performed |
-| D2.2 — Company User Creation | Development and testing reported; final status pending synchronization |
-| User invitation and enrollment | Current completion status pending verification |
-| User lifecycle management | Current completion status pending verification |
-| Account assignments | Current completion status pending verification |
-| Entitlement management | Current completion status pending verification |
-| Monetary-limit configuration | Current completion status pending verification |
+| D2.1 — Company User Listing | Implemented and integrated; two PostgreSQL tests reported passed |
+| D2.2 — Company User Creation and Detail | Integrated through PR #9; production audit and command receipt integration included |
+| D2.3 — Company User Profile Maintenance | Implemented locally; final Maven regression reported 724 tests; review/CI/merge pending |
+| Invitation enrollment and lifecycle transitions | Further implementation and verification pending |
+| Account assignments, entitlements and monetary limits | Pending; outside D2.3 scope |
 
-Do not mark Developer 2's tasks as fully completed without reviewing the corresponding implementation and test evidence.
+D2.3 implements A11 contact profile maintenance via `PATCH /api/v1/company/users/{id}`. Only `firstName`, `lastName` and `phone` may change. ACTIVE and INVITED members are eligible; suspended/deactivated members are rejected. The company administrator is authorized through database-backed tenant and role checks. Mandatory resource-specific strong ETag/If-Match and Hibernate `@Version` protect concurrent changes. Identity, lifecycle and epoch are unchanged; audit records contain changed-field indicators rather than contact values. PostgreSQL update and audit commit together; a failed session activity check rolls them back, but Redis is not part of the PostgreSQL transaction. No new migrations or dependencies were introduced.
 
-### 7.4 Verified Shared Security Contribution
+### 7.4 Shared Infrastructure Changes and Review
 
-Developer 2's session-management implementation has been integrated into dev through Pull Request #4.
+- Shared audit: `ProfileAudit`, `AuditPort`, `AuditWriter`, `AuditLogRepository`.
+- Company application/web/persistence: `ProfilePatch`, `ProfileService`, `ProfileController`, `CompanyUserEntity`, `CompanyUserRepository`, `CompanyUserListErrors`.
+- Shared security: `FoundationSecurity` gates PATCH by company realm and default-disabled feature flag; application-level authority remains mandatory.
+- Concurrent administrator self-edit reproduced a PostgreSQL deadlock during Hibernate flush. `lockActiveMember()` was changed from `FOR SHARE` to `FOR NO KEY UPDATE`; targeted build reported successful. This serializes commands using the same administrator, including D2.2 creation, and requires joint review.
+- Strict UTF-8 decoding added after review; malformed requests rejected rather than silently replacing bytes.
+- Four isolated MVC tests were corrected to explicitly set `app.identity.events.enabled=false`: `AccountTypeControllerTest`, `AccountTypeErrorsHttpTest`, `BankAdministrationControllerTest`, `AccountTypeRouteSecurityTest`. Their existing business assertions remain intact; the change does not disable production session enforcement. Fifty targeted tests passed.
+- D2.3 tests cover validation, service behavior, route security, feature flag, PostgreSQL version/audit/rollback/tenant isolation and concurrent self-edit. Existing Redis integration testing was separately enabled.
 
-Integrated scope includes:
+### 7.5 Latest Test Evidence and Outstanding Review
 
-- Session status verification.
-- Session revocation infrastructure.
-- Secure logout.
-- Shared authentication error handling.
+| Verification | Result |
+|---|---|
+| Initial configured regression | 721 tests: 658 passed, 1 failure, 60 errors, 2 skipped |
+| Regression after credential, MVC configuration and fixture corrections | 721 tests, zero failures/errors/skips (8 December) |
+| Concurrent administrator self-edit diagnostic | Deadlock reproduced; subsequent targeted build reported successful after lock correction |
+| Final configured Maven regression | 724 tests, build success reported by Developer 2 |
+| Separate Redis integration test | Explicitly enabled with `-Dd22.redis.it=true`; build success reported, exact executed count not supplied |
+| GitHub CI and fresh-environment combined integration | Pending |
 
-Integration into dev does not establish that every security acceptance criterion has been fully verified.
+Live D2.3 verification reported: authorized PATCH, correct ETag and version increment with unchanged epoch, protected-field/invalid/no-op/stale/missing precondition rejection, cross-company rejection, bank realm rejection, unauthenticated rejection, primary-admin self-edit, post-logout old-token rejection and disabled-feature behavior. Ordinary active member live authorization remains deferred (no enrolled test user available).
 
-### 7.5 Synchronization Pending
+Final local flag mapping to confirm in `application-dev.properties`:
 
-Developer 2 must provide:
+```properties
+app.company.profile-patch-enabled=${BANKING_COMPANY_PROFILE_PATCH_ENABLED:false}
+```
 
-- Current local branch.
-- Latest commit information.
-- Current implementation task.
-- Completed requirement IDs.
-- Current staged and unstaged changes.
-- D2.2 implementation status.
-- Latest automated test results.
-- Database and configuration changes.
-- Pending implementation steps.
-- Current pull request status.
-- Dependencies on Developer 1's shared components.
-
-Developer 2's latest local implementation state has not been independently verified.
+The last supplied diff still showed a literal `false`. The hardcoded identity-events override was removed; the existing environment-driven security setting must be preserved. The latest post-review source was not independently rechecked from a new ZIP. Final staged review, Developer 1 approval and CI remain outstanding.
 
 ---
 
@@ -843,21 +836,17 @@ The main branch must receive reviewed release-ready changes only.
 
 | Task | Status |
 |---|---|
-| P4 — Account Product implementation | Implemented |
+| P4 — Account Product implementation | Integrated via PR #8 |
 | P4.6G — Live API verification | Principal scenarios verified; remaining items recorded |
-| P4.6H.1 — Maven regression testing | Completed — 373 passed |
-| P4.6H.2 — PostgreSQL integration testing | Completed — 38 passed |
-| P4.6H.3 — Final code and security review | Partially completed |
-| P4.6H.4.1 — Account Product verification document | Created |
-| P4.6H.4.2 — Security setup documentation | Updated; final correction verification pending |
-| P4.6H.4.3 — Developer synchronization document | Prepared; local update pending confirmation |
-| P4.6H.5 — Final staging and commit | Pending |
-| Pull request to dev | Pending |
-| Developer 2 shared component review | Pending |
+| P4.6H.1 — Maven regression testing | Historical result: 373 passed |
+| P4.6H.2 — PostgreSQL integration testing | Historical result: 38 passed |
+| P4.6H.3 — Final code and security review | Earlier record partially completed; remaining acceptance evidence to confirm |
+| P4.6H.4 — Documentation | Verification and synchronization documentation present |
+| P4.6H.5 — Git integration | PR #8 merged into dev |
+| D2.3 shared component review | Pending Developer 1 review |
+| Next Bank Administration task | Confirm with Developer 1; FR-005 remains pending |
 
-All required checks must be completed or explicitly accepted as documented outstanding items by the Technical Lead before integration.
-
----
+Integration history is confirmed by the supplied Git graph; it does not prove every remaining P4 acceptance check has been executed.
 
 ## 12. Required Synchronization Information
 
@@ -905,12 +894,17 @@ Task status must use one of the approved values:
 | TD-004 | Bank profile maintenance and company retrieval APIs | Pending |
 | TD-005 | Keycloak production least-privilege permission design | Pending |
 | TD-006 | Complete session timeout boundary verification | Pending |
-| TD-007 | Company realm secure logout verification | Pending |
+| TD-007 | Company realm secure logout verification | D2.3 live logout and token replay reported passed; wider verification pending |
 | TD-008 | Live verification of successful-response ETags | Pending |
 | TD-009 | Existing account-link preservation verification | Pending |
 | TD-010 | Integration-test isolation from development Keycloak | Pending |
 | TD-011 | Complete pending source-level review | Pending |
-| TD-012 | Developer 2 local implementation synchronization | Pending |
+| TD-012 | Developer 2 local implementation synchronization | Status updated; D2.3 review/merge pending |
+| TD-013 | Duplicate PostgreSQL integration Compose definitions and credential conventions | Joint consolidation pending |
+| TD-014 | Inconsistent Redis test ports and fixed recovery-gate fixture isolation | Joint consolidation pending |
+| TD-015 | Maven `*IT.java` discovery, CI Redis provisioning and listener module verification | Joint consolidation pending |
+| TD-016 | Same-administrator command serialization after D2.3 lock correction | Joint performance/concurrency review pending |
+| TD-017 | D2.3 ordinary active member live authorization and final flag mapping | Pending |
 
 These items must remain visible until resolved or formally deferred by the Technical Lead.
 
@@ -937,67 +931,63 @@ The SRS and approved architecture remain authoritative.
 
 Development progress documents must not independently introduce new business requirements or override approved API contracts.
 
+Documentation convention: use this shared synchronization file for GitHub handover. Detailed D2.2 and D2.3 development reports are intended to remain local per Developer 2's instruction. D2.2 report is already tracked in the PR #9 baseline; removing it from the current repository tree requires an explicit untracking change, which does not remove historical copies. Do not stage new detailed reports.
+
 ---
 
 ## 15. Next Implementation Steps
 
 ### Developer 1
 
-1. Finish correcting the security setup documentation.
-2. Save and verify this synchronization document.
-3. Complete outstanding implementation and security review checks.
-4. Review the complete staged and unstaged change set.
-5. Confirm that no credentials or unrelated files are included.
-6. Coordinate shared component changes with Developer 2.
-7. Prepare focused implementation commits.
-8. Push the feature branch after authorization.
-9. Open a pull request targeting dev.
-10. Complete review and CI verification.
-11. Integrate the approved changes.
-12. Proceed with the next approved Bank Administration development task.
-
-Existing account inventory and linking under FR-005 remain pending and must be implemented according to the approved development sequence.
+1. Confirm current local branch/task and remaining P4 acceptance checks.
+2. Review D2.3 shared audit, security, authorization locking and MVC test-isolation changes.
+3. Review D2.3 pull request and CI before merging.
+4. Coordinate the unified integration-testing foundation with Developer 2.
+5. Continue the next approved Bank Administration task; existing account inventory/linking under FR-005 remains pending.
 
 ### Developer 2
 
-1. Provide the latest Company Management implementation status.
-2. Confirm D2.2 completion and test evidence.
-3. Review the shared security and API changes.
-4. Identify reusable audit and idempotency infrastructure.
-5. Coordinate any required interface changes.
-6. Continue the assigned Company Management development sequence.
+1. Confirm the environment-variable feature flag mapping and verify final staged/unstaged changes.
+2. Keep detailed development reports local; update this shared sync file.
+3. Commit and push approved D2.3 implementation changes only after final verification; open a PR to dev.
+4. Obtain Developer 1 review and CI evidence before merge.
+5. Complete the joint unified testing task before starting D2.4, subject to joint approval.
+
+### Joint task — Unified Integration Testing Foundation (proposed)
+
+Suggested branch: `feature/unified-integration-testing`, created from synchronized dev after D2.3 integration. Do not mix this infrastructure refactor into D2.3.
+
+| Work item | Proposed approach |
+|---|---|
+| PostgreSQL | One integration Compose definition/container; provision all four logical test databases (including legacy `banking_test`) with restricted runtime role and isolated fixtures. Retire duplicate configuration only after migration and fresh-volume verification. |
+| Configuration | Standardize shared credentials, URLs and test profiles; preserve explicit disposable-database guards and adapt older aliases during migration. |
+| Redis | Reuse existing local Redis server at 6379, DB 0 development and DB 1 tests; standardize configurable host/port/password/database. Use unique keys and reliable cleanup, including recovery gates; never flush development data. Disposable Redis for CI. |
+| Maven | Configure Surefire/Failsafe discovery without double-running tests; required IT suites must not silently skip. Explicitly verify the Keycloak listener module. |
+| CI | Provision test PostgreSQL and Redis, initialize legacy and current test fixtures, execute all configured tests, verify no unexpected skips, publish reports and clean up. Avoid globally disabling security coverage. |
+| Developer workflow | Provide a shared PowerShell setup/verification script and documented equivalent for CI; validate independently on both developers' machines. |
+
+Current root Maven configuration does not explicitly configure Failsafe for the 11 `*IT.java` classes found during the ZIP review. The latest 724-test configured regression is not evidence that all those suites ran. The Redis company session activity test uses a fixed recovery gate; review its cleanup before combining Redis suites. These are proposed changes, not implemented infrastructure.
 
 ---
 
 ## 16. Final Synchronization Summary
 
-Developer 1 has implemented the Account Product Catalog and its supporting infrastructure.
+- PR #7: Redis-backed session lifecycle and Keycloak event integration merged (`0a30e36`).
+- PR #8: Bank Administration and Account Product Catalog merged (`88e75db`).
+- PR #9: D2.2 company member creation/detail and shared infrastructure merged (`8c00864`).
+- D2.3 profile maintenance: local implementation and final 724-test build success reported, not yet merged.
+- Historical Developer 1 verification: 373 Maven and 38 PostgreSQL tests passed (411 total as previously reported). Historical combined regression below is a separate run and must not be added to the 724-test count.
+- Remaining: D2.3 final flag/staging/PR/CI, outstanding live security/acceptance checks, and joint PostgreSQL/Redis/Maven/CI consolidation.
 
-The reported automated regression results are:
+**Final Status: PARTIALLY COMPLETED** — Release 1.0 remains under active development.
 
-- 373 Maven regression tests passed.
-- 38 PostgreSQL integration tests passed.
-- 411 total successful tests.
-- Zero failures.
-- Zero errors.
-- Zero skipped tests.
+**Current Phase:** D2.3 final handover and integration; unified testing foundation proposed as next joint task.
 
-Bank Staff secure logout has produced the expected live HTTP responses.
+Update this document whenever either developer completes a task, changes a shared component or integrates a pull request.
 
-The shared session-management implementation from Developer 2 is integrated into the current branch baseline.
+---
 
-Earlier Bank Administration functionality remains subject to API contract alignment.
-
-The current Bank Administration and Account Product implementation changes have not yet been committed or integrated into dev.
-
-Developer 2's latest local Company Management status remains pending synchronization.
-
-**Final Status: PARTIALLY COMPLETED**
-
-**Current Phase: P4.6H — Final Review, Documentation and Git Integration**
-
-Update this document whenever either developer completes a task, modifies a shared component, changes a database migration, updates an API contract or integrates a pull request.
-## Combined Integration Regression — 7 December 2026
+## Combined Integration Regression — 7 December 2026 (Historical Record)
 
 ### Integration Fixture Initialization
 
@@ -1047,4 +1037,4 @@ The additional 60-test security regression passed but is excluded from the total
 
 ### Remaining Development
 
-D2.2 production audit and idempotency integration remain pending. The company user creation POST endpoint must remain disabled until those dependencies and their security requirements are verified.
+At the time of this historical regression, D2.2 production audit and idempotency integration were pending. This was superseded by PR #9 (`8c00864`). Current D2.3 handover and joint infrastructure work are recorded in sections 7 and 15.
