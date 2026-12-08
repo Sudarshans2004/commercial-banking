@@ -49,6 +49,8 @@ import static org.springframework.test.web.servlet.request
 
 import static org.springframework.test.web.servlet.result
         .MockMvcResultMatchers.*;
+import static org.springframework.test.web.servlet.request
+        .MockMvcRequestBuilders.post;
 
 @SpringJUnitWebConfig(
         CompanyUserEndpointSecurityTest.TestConfiguration.class
@@ -393,6 +395,116 @@ class CompanyUserSessionSecurityTest {
         // Redis must not be accessed when the identity
         // provider has already rejected the session.
         verifyNoInteractions(store);
+    }
+    /**
+     * Verifies that company user creation cannot bypass
+     * the existing provider and Redis session checks.
+     */
+    @ParameterizedTest
+    @EnumSource(AccessResult.class)
+    void enforcesRedisSessionStateForMemberCreation(
+            AccessResult sessionResult) throws Exception {
+
+        // Identity provider confirms that the token is active.
+        when(providerVerifier.verify(ISSUER, TOKEN))
+                .thenReturn(SessionStatus.ACTIVE);
+
+        // Redis independently determines session eligibility.
+        when(store.validate(IDENTITY))
+                .thenReturn(sessionResult);
+
+        if (sessionResult == AccessResult.ACTIVE) {
+
+            when(memberService.create(
+                    any(),
+                    eq("security-test-create"),
+                    eq(UUID.fromString(CORRELATION_ID))
+            )).thenReturn(
+                    new CompanyUserSummary(
+                            MEMBER_ID,
+                            "Emma",
+                            "Smith",
+                            "emma.smith",
+                            "INVITED",
+                            1L
+                    )
+            );
+        }
+
+        var response = mvc.perform(post(USERS_PATH)
+
+                .header(
+                        "Authorization",
+                        "Bearer " + TOKEN
+                )
+
+                .header(
+                        "X-Correlation-ID",
+                        CORRELATION_ID
+                )
+
+                .header(
+                        "Idempotency-Key",
+                        "security-test-create"
+                )
+
+                .contentType("application/json")
+
+                .content("""
+                    {
+                        "firstName": "Emma",
+                        "lastName": "Smith",
+                        "username": "emma.smith",
+                        "email": "emma@example.test"
+                    }
+                    """));
+
+        switch (sessionResult) {
+
+            case ACTIVE -> {
+
+                response.andExpect(status().isCreated())
+
+                        .andExpect(jsonPath("$.data.id")
+                                .value(MEMBER_ID.toString()));
+
+                verify(memberService).create(
+                        any(),
+                        eq("security-test-create"),
+                        eq(UUID.fromString(CORRELATION_ID))
+                );
+            }
+
+            case UNAVAILABLE, INVALID_STATE -> {
+
+                // Unverifiable sessions must fail closed.
+                response.andExpect(
+                                status().isServiceUnavailable())
+
+                        .andExpect(jsonPath("$.error.code")
+                                .value("DEPENDENCY_UNAVAILABLE"));
+
+                verifyNoInteractions(memberService);
+            }
+
+            default -> {
+
+                // Revoked, expired, missing or mismatched
+                // sessions must never create a member.
+                response.andExpect(status().isUnauthorized())
+
+                        .andExpect(jsonPath("$.error.code")
+                                .value("AUTHENTICATION_REQUIRED"));
+
+                verifyNoInteractions(memberService);
+            }
+        }
+
+        verify(providerVerifier).verify(ISSUER, TOKEN);
+
+        verify(store).validate(IDENTITY);
+
+        verifyNoInteractions(listService);
     }
     /**
      * Invalid JWT authentication must fail before either

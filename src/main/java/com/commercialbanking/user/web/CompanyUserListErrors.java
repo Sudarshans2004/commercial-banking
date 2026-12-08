@@ -25,6 +25,9 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.security.authentication.AuthenticationServiceException;
 import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
+import org.springframework.transaction.TransactionException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Centralized exception handling for company user
@@ -38,6 +41,10 @@ import org.springframework.security.oauth2.server.resource.InvalidBearerTokenExc
         CompanyUserMemberController.class
 })
 public class CompanyUserListErrors {
+    private static final Logger log =
+            LoggerFactory.getLogger(
+                    CompanyUserListErrors.class
+            );
     /**
      * Converts D2.2 business exceptions into standardized
      * HTTP error responses.
@@ -223,6 +230,28 @@ public class CompanyUserListErrors {
                 message,
                 request,
                 null
+        );
+    }
+    /**
+     * Handles failures in transaction creation, execution
+     * or completion without exposing infrastructure details.
+     */
+    @ExceptionHandler(TransactionException.class)
+    ResponseEntity<Failure> transactionUnavailable(
+            HttpServletRequest request) {
+
+        // Correlation ID is available through the shared
+        // request tracing infrastructure.
+        log.error(
+                "Company user administration encountered "
+                        + "a transaction infrastructure failure"
+        );
+
+        return error(
+                503,
+                "DEPENDENCY_UNAVAILABLE",
+                "Member administration is unavailable.",
+                request
         );
     }
 

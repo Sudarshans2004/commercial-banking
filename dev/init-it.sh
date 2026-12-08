@@ -27,3 +27,32 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO banking_app;
 
 SQL
+
+
+# Create isolated databases for shared tests and company
+# user listing tests. D2.2 is created by PostgreSQL itself.
+for database in banking_shared_test d21_users_test
+do
+    psql -X -v ON_ERROR_STOP=1 \
+        --username "$POSTGRES_USER" \
+        --dbname postgres \
+        -v database_name="$database" <<'SQL'
+
+CREATE DATABASE :"database_name" OWNER banking_owner;
+
+REVOKE ALL ON DATABASE :"database_name" FROM PUBLIC;
+
+GRANT CONNECT ON DATABASE :"database_name" TO banking_app;
+
+SQL
+
+    psql -X -v ON_ERROR_STOP=1 \
+        --username "$POSTGRES_USER" \
+        --dbname "$database" <<'SQL'
+
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+
+GRANT USAGE ON SCHEMA public TO banking_app;
+
+SQL
+done

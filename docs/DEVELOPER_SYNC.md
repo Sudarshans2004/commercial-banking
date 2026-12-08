@@ -402,7 +402,7 @@ Additional test dependencies support:
 - Spring MVC testing.
 - Spring Security testing.
 - Spring Data JPA testing.
-- H2-based isolated tests.
+- PostgreSQL-backed isolated tests using Flyway-managed schemas.
 
 PostgreSQL-specific behavior is verified separately using the real PostgreSQL integration environment.
 

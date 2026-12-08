@@ -668,13 +668,13 @@ public class FoundationSecurity {
                                 HttpMethod.PATCH,
                                 "/api/v1/bank/account-types/{type}"
                         ).access(bankStaffOnly)
-                                /*
-                                 * A11: Company user listing and member detail retrieval.
+                                 /*
+                                 * A11: Company user listing and member detail.
                                  *
-                                 * Only authenticated company identities may reach
+                                 * Only authenticated company identities may access
                                  * these endpoints.
                                  *
-                                 * The application services independently verify
+                                 * Application services independently enforce
                                  * administrator authority and tenant isolation.
                                  */
                                 .requestMatchers(
@@ -683,11 +683,20 @@ public class FoundationSecurity {
                                         "/api/v1/company/users/{id}"
                                 ).access(companyOnly)
 
-/*
- * POST member creation remains intentionally blocked
- * until production audit and command receipt
- * integration is completed and verified.
- */
+                            /*
+                             * A11: Company user creation.
+                             *
+                             * The existing security chain verifies authentication
+                             * and applicable session requirements.
+                             *
+                             * CompanyUserMemberService independently enforces
+                             * administrator authority, company scope, validation,
+                             * idempotency and transactional success auditing.
+                             */
+                                .requestMatchers(
+                                        HttpMethod.POST,
+                                        "/api/v1/company/users"
+                                ).access(companyOnly)
 
                         /*
                          * Deny all other routes until they have

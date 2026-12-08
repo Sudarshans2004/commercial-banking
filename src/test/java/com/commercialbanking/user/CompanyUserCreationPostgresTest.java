@@ -103,6 +103,7 @@ import org.springframework.security.oauth2.server.resource.InvalidBearerTokenExc
 import java.util.concurrent.CompletableFuture;
 
 import org.springframework.transaction.TransactionDefinition;
+import com.commercialbanking.common.idempotency.CommandDigests;
 
 /**
  * PostgreSQL integration tests for company user creation.
@@ -246,13 +247,18 @@ class CompanyUserCreationPostgresTest {
                 });
 
         // Test audit adapter that writes into real PostgreSQL.
+        // Delegate successful auditing to the actual production
+        // adapter while retaining controlled failure simulation.
         doAnswer(call -> {
 
-            // Auditing must participate in the service transaction.
+            // Audit processing must participate in the existing
+            // member creation transaction.
             assertTrue(
                     TransactionSynchronizationManager
                             .isActualTransactionActive());
 
+            // Simulate an unavailable audit dependency.
+            // Used to verify transaction rollback.
             if (auditFailure.get()) {
                 throw MemberCommandException.unavailable();
             }
@@ -260,31 +266,27 @@ class CompanyUserCreationPostgresTest {
             CreationScope current = call.getArgument(0);
 
             UUID memberId = call.getArgument(1);
+
             Instant eventAt = call.getArgument(2);
+
             UUID correlationId = call.getArgument(3);
 
-            // Insert real success-audit evidence using
-            // the restricted runtime database connection.
-            runtime.update("""
-                    INSERT INTO audit_log (
-                        id, bank_id, company_id, actor_ref,
-                        event_at, action, target_type,
-                        target_ref, outcome, reason,
-                        correlation_id
-                    )
-                    VALUES (
-                        ?, ?, ?, ?, ?,
-                        'MEMBER_CREATED', 'COMPANY_USER',
-                        ?, 'SUCCESS', 'Member created', ?
-                    )
-                    """,
-                    UUID.randomUUID(),
-                    current.bankId(),
-                    current.companyId(),
-                    current.actorRef(),
-                    Timestamp.from(eventAt),
-                    memberId.toString(),
-                    correlationId);
+            // Resolve the real Spring-managed production adapter.
+            // Use its bean name to avoid selecting the primary
+            // test-only audit delegate again.
+            CompanyUserCreationAudit productionAudit =
+                    context.getBean(
+                            "sharedCompanyUserCreationAudit",
+                            CompanyUserCreationAudit.class
+                    );
+
+            // Execute the actual shared audit infrastructure.
+            productionAudit.memberCreated(
+                    current,
+                    memberId,
+                    eventAt,
+                    correlationId
+            );
 
             return null;
 
@@ -295,13 +297,63 @@ class CompanyUserCreationPostgresTest {
         // that uses the actual PostgreSQL receipt table.
         when(receipts.execute(
                 any(), any(), any(), any(), any(), any()))
-                .thenAnswer(call -> receipt(
-                        call.getArgument(0),
-                        call.getArgument(1),
-                        call.getArgument(2),
-                        call.getArgument(3),
-                        call.getArgument(4),
-                        call.getArgument(5)));
+                .thenAnswer(call -> {
+
+                    // Receipt processing must execute inside
+                    // the member creation transaction.
+                    assertTrue(
+                            TransactionSynchronizationManager
+                                    .isActualTransactionActive());
+
+                    CreationScope current =
+                            call.getArgument(0);
+
+                    String route =
+                            call.getArgument(1);
+
+                    String idempotencyKey =
+                            call.getArgument(2);
+
+                    byte[] bodyDigest =
+                            call.getArgument(3);
+
+                    Instant now =
+                            call.getArgument(4);
+
+                    Supplier<UUID> create =
+                            call.getArgument(5);
+
+                    // Obtain the real production receipt adapter,
+                    // including its Spring transaction proxy.
+                    CompanyUserCreationReceipts productionReceipts =
+                            context.getBean(
+                                    "sharedCompanyUserCreationReceipts",
+                                    CompanyUserCreationReceipts.class
+                            );
+
+                    return productionReceipts.execute(
+                            current,
+                            route,
+                            idempotencyKey,
+                            bodyDigest,
+                            now,
+                            () -> {
+
+                                // Execute actual member creation
+                                // and production success auditing.
+                                UUID memberId = create.get();
+
+                                // Simulate failure after member and audit
+                                // writes, but before receipt persistence.
+                                if (receiptFailure.get()) {
+                                    throw MemberCommandException
+                                            .unavailable();
+                                }
+
+                                return memberId;
+                            }
+                    );
+                });
 
         var app = new SpringApplication(
                 CommercialBankingApplication.class);
@@ -369,7 +421,7 @@ class CompanyUserCreationPostgresTest {
                 "--spring.datasource.password="
                         + System.getenv("D22_TEST_DB_PASSWORD"),
 
-                // Override the default H2 test configuration.
+                // Use the dedicated PostgreSQL integration database.
                 "--spring.datasource.driver-class-name=org.postgresql.Driver",
                 "--spring.jpa.properties.hibernate.dialect="
                         + "org.hibernate.dialect.PostgreSQLDialect",
@@ -749,128 +801,7 @@ class CompanyUserCreationPostgresTest {
                 .recordCreationActivity();
     }
 
-    /**
-     * Test-only command receipt adapter.
-     *
-     * Uses PostgreSQL transaction advisory locks to
-     * serialize requests sharing the same receipt scope.
-     *
-     * This is not the production receipt implementation.
-     */
-    private UUID receipt(
-            CreationScope current,
-            String route,
-            byte[] key,
-            byte[] body,
-            Instant now,
-            Supplier<UUID> create) {
 
-        // Verify that receipt processing is transactional.
-        assertTrue(
-                TransactionSynchronizationManager
-                        .isActualTransactionActive());
-
-        // Construct the logical lock scope.
-        String lock =
-                current.bankId() + ":"
-                        + current.companyId() + ":"
-                        + current.actorRef() + ":"
-                        + route + ":"
-                        + HexFormat.of().formatHex(key);
-
-        // Acquire a transaction-scoped PostgreSQL advisory lock.
-        // PostgreSQL releases it at commit or rollback.
-        runtime.queryForList("""
-                SELECT pg_advisory_xact_lock(
-                    hashtextextended(?, 0)
-                )
-                """, lock);
-
-        // Search for an existing receipt within the full scope.
-        var rows = runtime.queryForList("""
-                SELECT result_ref, body_digest, created_at
-                FROM command_receipt
-                WHERE bank_id = ?
-                  AND company_id = ?
-                  AND actor_ref = ?
-                  AND route = ?
-                  AND key_digest = ?
-                """,
-                current.bankId(),
-                current.companyId(),
-                current.actorRef(),
-                route,
-                key);
-
-        if (!rows.isEmpty()) {
-
-            var row = rows.getFirst();
-            // Retrieve the original receipt creation timestamp from PostgreSQL
-            // and convert the SQL Timestamp into a Java Instant.
-            Instant created =
-                    ((Timestamp) row.get("created_at")).toInstant();
-
-            // Evaluate receipt expiry using the current time AFTER
-            // acquiring the advisory lock and reading the receipt.
-            //
-            // The original request timestamp may precede the stored
-            // receipt timestamp during concurrent request execution.
-            Instant checkedAt = Instant.now();
-
-            // Reject invalid future timestamps and expired receipts.
-            // Expired key reuse requires the production retention mechanism.
-            if (checkedAt.isBefore(created)
-                    || !checkedAt.isBefore(created.plusSeconds(86400))) {
-
-                throw MemberCommandException.unavailable();
-            }
-
-            // Reject reuse of the same key with a changed body.
-            if (!Arrays.equals(
-                    body,
-                    (byte[]) row.get("body_digest"))) {
-
-                throw new MemberCommandException(
-                        409,
-                        "STATE_CONFLICT",
-                        "Idempotency key conflicts with an earlier request.");
-            }
-
-            // Matching retry: return the original member ID.
-            return UUID.fromString(
-                    (String) row.get("result_ref"));
-        }
-
-        // New request: execute the creation callback.
-        UUID id = create.get();
-
-        // Simulate a receipt failure after member and audit writes.
-        // Used by the upcoming transaction rollback tests.
-        if (receiptFailure.get()) {
-            throw MemberCommandException.unavailable();
-        }
-
-        // Persist the successful command receipt.
-        runtime.update("""
-                INSERT INTO command_receipt (
-                    id, bank_id, company_id, actor_ref,
-                    route, key_digest, body_digest,
-                    result_ref, response_status, created_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 201, ?)
-                """,
-                UUID.randomUUID(),
-                current.bankId(),
-                current.companyId(),
-                current.actorRef(),
-                route,
-                key,
-                body,
-                id.toString(),
-                Timestamp.from(now));
-
-        return id;
-    }
     /**
      * Executes two company user creation operations concurrently.
      *
@@ -2271,6 +2202,86 @@ class CompanyUserCreationPostgresTest {
                 "unavailable-session-user",
 
                 "unavailable-session-key"
+        );
+    }
+    /**
+     * An expired receipt must not authorize another mutation.
+     *
+     * Until controlled receipt cleanup is implemented,
+     * an expired key cannot be reused.
+     */
+    @Test
+    void expiredReceiptRejectsReuseWithoutDuplicateWrites() {
+
+        String username = "expired-receipt-user";
+
+        String key = "expired-receipt-key";
+
+        // Create the original member, audit and receipt
+        // using the production infrastructure.
+        var original = create(username, key);
+
+        // Use the database owner only to prepare an expired
+        // receipt condition in the isolated test database.
+        int updated = owner.update("""
+            UPDATE public.command_receipt
+            SET created_at =
+                clock_timestamp() - INTERVAL '25 hours'
+            WHERE bank_id = ?
+              AND company_id = ?
+              AND result_ref = ?
+              AND route = ?
+            """,
+                bank,
+                company,
+                original.id().toString(),
+                "POST /api/v1/company/users"
+        );
+
+        assertEquals(1, updated);
+
+        // The production shared service must reject
+        // reuse of this expired idempotency key.
+        MemberCommandException exception = assertThrows(
+                MemberCommandException.class,
+                () -> create(username, key)
+        );
+
+        assertEquals(409, exception.getStatus());
+
+        assertEquals(
+                "STATE_CONFLICT",
+                exception.getCode()
+        );
+
+        // Verify that the original member remains intact.
+        assertEquals(
+                1,
+                count(
+                        "company_user",
+                        "id",
+                        original.id()
+                )
+        );
+
+        // The rejected retry must not generate another audit.
+        assertEquals(
+                1,
+                count(
+                        "audit_log",
+                        "target_ref",
+                        original.id().toString()
+                )
+        );
+
+        // The expired receipt remains retained.
+        assertEquals(
+                1,
+                count(
+                        "command_receipt",
+                        "result_ref",
+                        original.id().toString()
+                )
         );
     }
 

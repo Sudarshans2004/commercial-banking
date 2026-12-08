@@ -1,33 +1,95 @@
 name: Foundation
+
 on: [push, pull_request]
+
 permissions:
   contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+
     env:
       DB_PASSWORD: disposable-runtime
       DB_OWNER_PASSWORD: disposable-owner
-      DB_URL: jdbc:postgresql://127.0.0.1:5433/banking_dev
+      DB_URL: jdbc:postgresql://127.0.0.1:5434/banking_shared_test
       DB_USER: banking_app
       DB_MIGRATION_USER: banking_owner
+
       SPRING_PROFILES_ACTIVE: test
+
+      TEST_DB_PASSWORD: disposable-runtime
+      TEST_DB_OWNER_PASSWORD: disposable-owner
+
+      D21_TEST_DB_URL: jdbc:postgresql://127.0.0.1:5434/d21_users_test
+      D21_TEST_DB_OWNER: banking_owner
+      D21_TEST_DB_OWNER_PASSWORD: disposable-owner
+      D21_TEST_DB_PASSWORD: disposable-runtime
+
+      D22_TEST_DB_URL: jdbc:postgresql://127.0.0.1:5434/d22_users_test
+      D22_TEST_DB_OWNER: banking_owner
+      D22_TEST_DB_OWNER_PASSWORD: disposable-owner
+      D22_TEST_DB_PASSWORD: disposable-runtime
+
+      BANKING_IDENTITY_EVENTS_ENABLED: 'false'
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
           cache: maven
-      - run: docker compose up -d --wait
-      - run: mvn --batch-mode --no-transfer-progress clean verify
+
+      # Start the isolated PostgreSQL test infrastructure.
+      - name: Start PostgreSQL integration database
+        run: docker compose -f compose.it.yaml -p commercial-banking-ci up -d --wait
+
+      # Verify all dedicated test databases were initialized.
+      - name: Verify test database availability
+        run: |
+          for database in banking_shared_test d21_users_test d22_users_test
+          do
+            docker compose -f compose.it.yaml -p commercial-banking-ci exec -T postgres \
+              psql -X -v ON_ERROR_STOP=1 -U banking_owner \
+              -d "$database" -c "SELECT current_database();"
+          done
+
+      # Execute the Maven verification suite against PostgreSQL.
+      - name: Build and test
+        run: >
+          mvn --batch-mode --no-transfer-progress
+          -Dapp.identity.events.enabled=false
+          -Dspring.data.redis.database=1
+          clean verify
+
+      # Preserve the restricted runtime database role.
       - name: Verify runtime schema privileges
         run: |
-          rights=$(docker compose exec -T postgres psql -U banking_owner -d banking_dev -Atc "SELECT has_schema_privilege('banking_app','public','CREATE') OR has_database_privilege('banking_app','banking_dev','CREATE,TEMP')")
-          test "$rights" = f
+          for database in banking_shared_test d21_users_test d22_users_test
+          do
+            rights=$(docker compose -f compose.it.yaml -p commercial-banking-ci exec -T postgres \
+              psql -X -v ON_ERROR_STOP=1 -U banking_owner -d "$database" -Atc \
+              "SELECT has_schema_privilege('banking_app','public','CREATE') OR has_database_privilege('banking_app',current_database(),'CREATE,TEMP')")
+
+            test "$rights" = f
+          done
+
       - uses: actions/upload-artifact@v4
         with:
           name: application
           path: target/*.jar
-      - if: always()
-        run: docker compose down -v
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: target/surefire-reports/
+          if-no-files-found: ignore
+
+      # Remove only the disposable CI environment.
+      - name: Stop CI infrastructure
+        if: always()
+        run: docker compose -f compose.it.yaml -p commercial-banking-ci down -v

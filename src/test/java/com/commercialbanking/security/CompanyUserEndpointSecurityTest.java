@@ -336,14 +336,133 @@ class CompanyUserEndpointSecurityTest {
         }
     }
     @Test
-    void keepsMemberCreationBlockedUntilDependenciesAreReady()
+    void permitsCompanyIdentityToReachCreationService()
             throws Exception {
+
+        var member = new CompanyUserSummary(
+                UUID.fromString(MEMBER_ID),
+                "Emma",
+                "Smith",
+                "emma.smith",
+                "INVITED",
+                1L
+        );
+
+        // Simulate successful database-backed business
+        // authorization and member creation.
+        when(memberService.create(
+                any(),
+                eq("security-test-create"),
+                eq(UUID.fromString(CORRELATION_ID))
+        )).thenReturn(member);
 
         mvc.perform(post(USERS_PATH)
 
                         .with(jwt().jwt(token -> token
                                 .issuer(COMPANY_ISSUER)
                                 .subject("company-admin-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .header(
+                                "Idempotency-Key",
+                                "security-test-create"
+                        )
+
+                        .contentType("application/json")
+
+                        .content("""
+                            {
+                                "firstName": "Emma",
+                                "lastName": "Smith",
+                                "username": "emma.smith",
+                                "email": "emma@example.test"
+                            }
+                            """))
+
+                .andExpect(status().isCreated())
+
+                .andExpect(header().string(
+                        "Location",
+                        DETAIL_PATH
+                ))
+
+                .andExpect(header().string(
+                        "ETag",
+                        "\"" + MEMBER_ID + "-v1\""
+                ))
+
+                .andExpect(jsonPath("$.data.id")
+                        .value(MEMBER_ID))
+
+                .andExpect(jsonPath("$.data.status")
+                        .value("INVITED"))
+
+                .andExpect(jsonPath("$.meta.correlationId")
+                        .value(CORRELATION_ID));
+
+        // Verify that the secured endpoint reaches the
+        // application service with the correct command metadata.
+        verify(memberService).create(
+                any(),
+                eq("security-test-create"),
+                eq(UUID.fromString(CORRELATION_ID))
+        );
+
+        verifyNoInteractions(listService);
+    }
+    @Test
+    void rejectsUnauthenticatedMemberCreation()
+            throws Exception {
+
+        mvc.perform(post(USERS_PATH)
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .header(
+                                "Idempotency-Key",
+                                "security-test-create"
+                        )
+
+                        .contentType("application/json")
+
+                        .content("""
+                            {
+                                "firstName": "Emma",
+                                "lastName": "Smith",
+                                "username": "emma.smith",
+                                "email": "emma@example.test"
+                            }
+                            """))
+
+                .andExpect(status().isUnauthorized())
+
+                .andExpect(jsonPath("$.error.code")
+                        .value("AUTHENTICATION_REQUIRED"));
+
+        // Authentication must fail before business execution.
+        verifyNoInteractions(listService, memberService);
+    }
+    @Test
+    void rejectsBankStaffFromMemberCreation()
+            throws Exception {
+
+        mvc.perform(post(USERS_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(BANK_ISSUER)
+                                .subject("bank-admin-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
 
                         .header(
                                 "Idempotency-Key",
@@ -366,9 +485,65 @@ class CompanyUserEndpointSecurityTest {
                 .andExpect(jsonPath("$.error.code")
                         .value("ACTION_FORBIDDEN"));
 
-        // The incomplete production creation workflow
-        // must remain inaccessible.
+        // Bank identities must not reach the User module's
+        // company administrator creation operation.
         verifyNoInteractions(listService, memberService);
+    }
+    @Test
+    void rejectsCreationWithoutAdministratorAuthority()
+            throws Exception {
+
+        // Simulate rejection by the database-backed
+        // company administrator authorization layer.
+        when(memberService.create(
+                any(),
+                anyString(),
+                any(UUID.class)
+        )).thenThrow(new AccessDeniedException(
+                "Company administrator authority is required"
+        ));
+
+        mvc.perform(post(USERS_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(COMPANY_ISSUER)
+                                .subject("ordinary-company-user")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .header(
+                                "Idempotency-Key",
+                                "security-test-create"
+                        )
+
+                        .contentType("application/json")
+
+                        .content("""
+                            {
+                                "firstName": "Emma",
+                                "lastName": "Smith",
+                                "username": "emma.smith",
+                                "email": "emma@example.test"
+                            }
+                            """))
+
+                .andExpect(status().isForbidden())
+
+                .andExpect(jsonPath("$.error.code")
+                        .value("ACTION_FORBIDDEN"));
+
+        // Realm authorization allows access to the service,
+        // but business authorization rejects the operation.
+        verify(memberService).create(
+                any(),
+                eq("security-test-create"),
+                eq(UUID.fromString(CORRELATION_ID))
+        );
+
+        verifyNoInteractions(listService);
     }
     @Test
     void keepsUndevelopedLifecycleOperationsBlocked()

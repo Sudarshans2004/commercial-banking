@@ -9,9 +9,6 @@ import java.util.Locale;
 final class MemberCreationDigest {
     private MemberCreationDigest() {}
 
-    static byte[] key(String key) {
-        return digest().digest(key.getBytes(StandardCharsets.UTF_8));
-    }
 
     static byte[] body(CreateCompanyUser request) {
         MessageDigest digest = digest();

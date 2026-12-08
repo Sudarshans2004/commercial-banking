@@ -30,6 +30,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DataAccessResourceFailureException;
 
 import static org.hamcrest.Matchers.aMapWithSize;
+import org.springframework.transaction.TransactionSystemException;
 /**
  * Controller tests for company user creation and detail retrieval.
  *
@@ -679,6 +680,72 @@ class CompanyUserMemberControllerTest {
                 503,
                 "DEPENDENCY_UNAVAILABLE",
                 "Member information is unavailable."
+        );
+    }
+    /**
+     * Receipt conflicts must use the existing business
+     * conflict response contract.
+     */
+    @Test
+    void receiptConflictReturnsSafe409() throws Exception {
+
+        var failure = new MemberCommandException(
+                409,
+                "STATE_CONFLICT",
+                "Idempotency key cannot be reused "
+                        + "for this request. Use a new key."
+        );
+
+        assertDatabaseError(
+                failure,
+                409,
+                "STATE_CONFLICT",
+                "Idempotency key cannot be reused "
+                        + "for this request. Use a new key."
+        );
+    }
+
+    /**
+     * Inconsistent command receipt state must return
+     * the standard unavailable response.
+     */
+    @Test
+    void unavailableReceiptReturnsSafe503() throws Exception {
+
+        var failure = MemberCommandException.unavailable();
+
+        // Simulate an internal cause that must never
+        // appear in the public HTTP response.
+        failure.initCause(
+                new IllegalStateException(
+                        "Command receipt timestamp is invalid"
+                )
+        );
+
+        assertDatabaseError(
+                failure,
+                503,
+                "DEPENDENCY_UNAVAILABLE",
+                "Member administration is unavailable."
+        );
+    }
+
+    /**
+     * A transaction infrastructure failure must not
+     * produce a successful member creation response.
+     */
+    @Test
+    void transactionFailureReturnsSafe503() throws Exception {
+
+        var failure = new TransactionSystemException(
+                "Internal transaction completion failure"
+        );
+
+        assertDatabaseError(
+                failure,
+                503,
+                "DEPENDENCY_UNAVAILABLE",
+                "Member administration is unavailable."
         );
     }
     /**

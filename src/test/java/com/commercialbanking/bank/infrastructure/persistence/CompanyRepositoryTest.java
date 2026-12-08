@@ -3,13 +3,17 @@ package com.commercialbanking.bank.infrastructure.persistence;
 import com.commercialbanking.bank.domain.Company;
 import com.commercialbanking.bank.domain.CompanyAddress;
 import jakarta.persistence.EntityManager;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.transaction.BeforeTransaction;
+import org.springframework.test.context.transaction.AfterTransaction;
+import javax.sql.DataSource;
+import java.util.Locale;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
-import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.TestPropertySource;
-import org.springframework.test.context.ActiveProfiles;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -19,11 +23,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @DataJpaTest
 @ActiveProfiles("test")
-@TestPropertySource(properties = {
-        "spring.flyway.enabled=false",
-        "spring.jpa.hibernate.ddl-auto=create-drop",
-        "spring.jpa.properties.hibernate.dialect=org.hibernate.dialect.H2Dialect"
-})
 class CompanyRepositoryTest {
 
     @Autowired
@@ -32,13 +31,145 @@ class CompanyRepositoryTest {
     @Autowired
     private EntityManager entityManager;
 
-    private UUID bankId;
-    private UUID companyId;
+    @Autowired
+    private DataSource dataSource;
 
-    @BeforeEach
-    void setUp() {
+    @Value("${spring.flyway.url}")
+    private String fixtureDatabaseUrl;
+
+    @Value("${spring.flyway.user}")
+    private String fixtureDatabaseUser;
+
+    @Value("${spring.flyway.password}")
+    private String fixtureDatabasePassword;
+
+    private JdbcTemplate fixtureJdbc;
+
+    private UUID bankId;
+
+    private boolean bankFixtureCreated;
+
+    /**
+     * Creates a valid bank before the repository transaction.
+     * Only the migration owner may initialize bank fixtures.
+     */
+    @BeforeTransaction
+    void setUpBankFixture() {
+
+        bankFixtureCreated = false;
+
+        // Protect development and production databases.
+        assertEquals(
+                "jdbc:postgresql://127.0.0.1:5434/banking_shared_test",
+                fixtureDatabaseUrl
+        );
+
+        assertEquals("banking_owner", fixtureDatabaseUser);
+
+        JdbcTemplate runtimeJdbc =
+                new JdbcTemplate(dataSource);
+
+        // Repository operations must use the restricted role.
+        assertEquals(
+                "banking_app",
+                runtimeJdbc.queryForObject(
+                        "SELECT current_user",
+                        String.class
+                )
+        );
+
+        assertEquals(
+                "banking_shared_test",
+                runtimeJdbc.queryForObject(
+                        "SELECT current_database()",
+                        String.class
+                )
+        );
+
+        // Use a separate owner connection for fixtures only.
+        fixtureJdbc = new JdbcTemplate(
+                new DriverManagerDataSource(
+                        fixtureDatabaseUrl,
+                        fixtureDatabaseUser,
+                        fixtureDatabasePassword
+                )
+        );
+
+        assertEquals(
+                "banking_owner",
+                fixtureJdbc.queryForObject(
+                        "SELECT current_user",
+                        String.class
+                )
+        );
+
+        assertEquals(
+                "banking_shared_test",
+                fixtureJdbc.queryForObject(
+                        "SELECT current_database()",
+                        String.class
+                )
+        );
+
+        // Every test receives an independent bank.
         bankId = UUID.randomUUID();
-        companyId = UUID.randomUUID();
+
+        String bankCode = "IT_" + bankId.toString()
+                .replace("-", "")
+                .substring(0, 17)
+                .toUpperCase(Locale.ROOT);
+
+        int insertedRows = fixtureJdbc.update("""
+                INSERT INTO public.bank (
+                    id,
+                    bank_code,
+                    legal_name,
+                    support_email,
+                    created_by,
+                    created_at,
+                    updated_at,
+                    version
+                )
+                VALUES (
+                    ?, ?,
+                    'Repository Integration Bank',
+                    'support@example.test',
+                    'integration-test',
+                    CURRENT_TIMESTAMP,
+                    CURRENT_TIMESTAMP,
+                    1
+                )
+                """,
+                bankId,
+                bankCode
+        );
+
+        bankFixtureCreated = insertedRows == 1;
+
+        assertEquals(1, insertedRows);
+    }
+
+    /**
+     * Removes the bank fixture after Spring rolls back
+     * the repository test transaction.
+     */
+    @AfterTransaction
+    void removeBankFixture() {
+
+        if (!bankFixtureCreated) {
+            return;
+        }
+
+        int deletedRows = fixtureJdbc.update("""
+                DELETE FROM public.bank
+                WHERE id = ?
+                """,
+                bankId
+        );
+
+        assertEquals(1, deletedRows);
+
+        bankFixtureCreated = false;
     }
 
     @Test

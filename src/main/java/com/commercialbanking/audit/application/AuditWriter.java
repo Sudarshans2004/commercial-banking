@@ -14,7 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.Objects;
 import java.util.UUID;
 import com.commercialbanking.audit.api.AccountTypeMaintainedAudit;
-import java.util.Objects;
+import com.commercialbanking.audit.api.CompanyUserCreatedAudit;
 /**
  * Shared application service for appending successful
  * business mutation audit events.
@@ -104,6 +104,43 @@ public class AuditWriter implements AuditPort {
 
         log.debug(
                 "Product maintenance audit inserted "
+                        + "into current transaction"
+        );
+    }
+    /**
+     * Appends successful company member creation evidence
+     * within the caller's existing business transaction.
+     *
+     * Audit persistence failure must prevent the associated
+     * company member creation from committing.
+     *
+     * @param event validated member creation audit event
+     */
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void appendCompanyUserCreationSuccess(
+            CompanyUserCreatedAudit event) {
+
+        // Reject missing audit evidence before persistence.
+        Objects.requireNonNull(
+                event, "Company user audit event is required"
+        );
+
+        // Generate an independent audit record identifier.
+        // Never accept the audit ID from the external client.
+        UUID auditId = UUID.randomUUID();
+
+        // Participate in the enclosing member creation
+        // transaction. Do not suppress database exceptions.
+        auditLogRepository.insertCompanyUserCreated(
+                auditId,
+                event
+        );
+
+        // Successful insertion does not mean that the
+        // enclosing database transaction has committed.
+        log.debug(
+                "Company user creation audit inserted "
                         + "into current transaction"
         );
     }

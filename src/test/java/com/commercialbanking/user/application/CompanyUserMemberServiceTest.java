@@ -32,6 +32,8 @@ import java.time.Instant;
 import java.util.function.Supplier;
 
 import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
+import com.commercialbanking.common.idempotency.CommandDigests;
+
 
 /**
  * Unit tests for company user creation and detail retrieval.
@@ -387,9 +389,10 @@ class CompanyUserMemberServiceTest {
         verify(sessionActivity, times(1))
                 .recordCreationActivity();
     }
+
     /**
      * Simulates first-time command receipt processing.
-     *
+     * <p>
      * Unlike an idempotent replay, the receipt service
      * executes the actual member creation callback.
      */
@@ -428,6 +431,7 @@ class CompanyUserMemberServiceTest {
             return Optional.of(entity);
         });
     }
+
     @Test
     void successfulCreationRecordsSessionActivity() {
 
@@ -495,6 +499,7 @@ class CompanyUserMemberServiceTest {
 
         verifyNoMoreInteractions(sessionActivity);
     }
+
     @Test
     void receiptFailureDoesNotRecordSessionActivity() {
 
@@ -522,6 +527,7 @@ class CompanyUserMemberServiceTest {
         // A failed command must not extend session inactivity.
         verifyNoInteractions(sessionActivity);
     }
+
     @Test
     void inactiveSessionRejectsCreationCommand() {
 
@@ -555,6 +561,7 @@ class CompanyUserMemberServiceTest {
         verify(sessionActivity)
                 .recordCreationActivity();
     }
+
     @Test
     void successfulDetailDoesNotRecordSessionActivity() {
 
@@ -579,6 +586,7 @@ class CompanyUserMemberServiceTest {
         // keeping sessions alive.
         verifyNoInteractions(sessionActivity);
     }
+
     /**
      * Invalid idempotency keys must not reach receipt
      * processing, persistence, auditing or session activity.
@@ -644,14 +652,15 @@ class CompanyUserMemberServiceTest {
                 sessionActivity
         );
     }
+
     /**
-     * Accepts keys at the permitted length boundaries
-     * without trimming or changing their case.
+     * Accepts valid idempotency keys without changing
+     * their case, length or original value.
      */
     @Test
     void acceptsValidIdempotencyKeyBoundaries() {
 
-        // Reuse the existing first-time creation fixture.
+        // Simulate successful first-time command execution.
         stubNewCreation();
 
         String[] validKeys = {
@@ -661,9 +670,9 @@ class CompanyUserMemberServiceTest {
                 "x".repeat(128)
         };
 
+        // Execute a separate creation command for every valid key.
         for (String key : validKeys) {
 
-            // Each valid key must reach command processing.
             var result = service.create(
                     request,
                     key,
@@ -672,27 +681,27 @@ class CompanyUserMemberServiceTest {
 
             assertNotNull(result.id());
 
-            // Verify that the receipt service receives
-            // the digest of the exact supplied key.
+            // Verify that the original key is passed unchanged.
+            // The Common module is responsible for hashing it.
             verify(receipts).execute(
                     any(),
                     eq(CompanyUserMemberService.CREATE_ROUTE),
-                    eq(MemberCreationDigest.key(key)),
+                    eq(key),
                     any(),
                     any(),
                     any()
             );
         }
 
-        // Each successful command records qualifying activity.
+        // All four successful commands must record activity.
         verify(sessionActivity, times(4))
                 .recordCreationActivity();
 
-        // Case-sensitive keys must remain distinct.
+        // Verify that key hashing preserves case sensitivity.
         assertFalse(
                 java.util.Arrays.equals(
-                        MemberCreationDigest.key("Create-001"),
-                        MemberCreationDigest.key("create-001")
+                        CommandDigests.keyDigest("Create-001"),
+                        CommandDigests.keyDigest("create-001")
                 )
         );
     }

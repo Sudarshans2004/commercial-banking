@@ -70,7 +70,7 @@ class CompanyUserPostgresTest {
                 "--spring.datasource.password="
                         + System.getenv("D21_TEST_DB_PASSWORD"),
 
-                // Override the default H2 test configuration.
+                // Use the dedicated PostgreSQL integration database.
                 "--spring.datasource.driver-class-name=org.postgresql.Driver",
                 "--spring.jpa.properties.hibernate.dialect="
                         + "org.hibernate.dialect.PostgreSQLDialect",
@@ -181,7 +181,7 @@ class CompanyUserPostgresTest {
                 "--spring.datasource.password="
                         + System.getenv("D21_TEST_DB_PASSWORD"),
 
-                // Override the default H2 test configuration.
+                // Use the dedicated PostgreSQL integration database.
                 "--spring.datasource.driver-class-name=org.postgresql.Driver",
                 "--spring.jpa.properties.hibernate.dialect="
                         + "org.hibernate.dialect.PostgreSQLDialect",

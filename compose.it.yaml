@@ -32,7 +32,7 @@ services:
 
     # Verify that PostgreSQL is ready to accept connections.
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U banking_owner -d d22_users_test"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U banking_owner -d d22_users_test"]
       interval: 3s
       timeout: 3s
       retries: 20

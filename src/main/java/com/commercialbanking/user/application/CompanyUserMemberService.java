@@ -120,8 +120,14 @@ public class CompanyUserMemberService {
         UUID resultId = receiptService.execute(
                 scope,
                 CREATE_ROUTE,
-                MemberCreationDigest.key(key),
+
+                // Pass the validated original key.
+                // Shared idempotency infrastructure owns key hashing.
+                key,
+
+                // User-specific canonical request representation.
                 MemberCreationDigest.body(request),
+
                 now,
                 () -> {
 
