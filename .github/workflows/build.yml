@@ -78,6 +78,9 @@ jobs:
       # 1. Checkout repository
       # ==================================================
 
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
       - name: Set up Java 21
         uses: actions/setup-java@v5
         with:
