@@ -5,7 +5,7 @@
 - **Release:** 1.0 — Core Administration Modules
 - **Architecture:** Modular Monolith
 - **Development Team:** Developer 1 and Developer 2
-- **Current Status:** Active Development — D2.2 integrated; D2.3 local regression passed; review and integration pending
+- **Current Status:** D2.3 integrated; UIT locally verified with 905 passing tests; final CI, review and merge pending.
 
 ---
 
@@ -1038,3 +1038,338 @@ The additional 60-test security regression passed but is excluded from the total
 ### Remaining Development
 
 At the time of this historical regression, D2.2 production audit and idempotency integration were pending. This was superseded by PR #9 (`8c00864`). Current D2.3 handover and joint infrastructure work are recorded in sections 7 and 15.
+
+---
+
+## 17. Unified Integration Testing Foundation
+
+- **Date:** 9 December 2026
+- **Implementation:** Developer 2
+- **Branch:** feature/unified-integration-testing
+- **Status:** COMPLETED AND VERIFIED - Local technical scope
+- **Integration:** Final commit, CI, review and merge pending
+
+This section supersedes earlier outdated D2.3 and unified testing
+statuses. Previous sections are retained as historical records.
+
+### 17.1 D2.3 Integration
+
+- D2.2 merged through PR #9, commit 8c00864.
+- D2.3 implementation commit: f31f5d7.
+- D2.3 merged through PR #10, commit 50d5e1b.
+- Unified testing branch created from the D2.3 merge.
+- Profile maintenance remains disabled by default.
+
+Feature flag:
+
+```properties
+app.company.profile-patch-enabled=${BANKING_COMPANY_PROFILE_PATCH_ENABLED:false}
+```
+
+### 17.2 Unified PostgreSQL Infrastructure
+
+- PostgreSQL 18.7.
+- Standard integration Compose file: compose.it.yaml.
+- Initialization script: dev/init-it.sh.
+- Integration port: 5434.
+- Development port: 5433.
+- Migration owner: banking_owner.
+- Runtime user: banking_app.
+
+Integration databases:
+
+- banking_test
+- banking_shared_test
+- d21_users_test
+- d22_users_test
+
+All four databases were verified.
+Restricted runtime privileges are preserved.
+Existing Flyway V1 and V2 migrations remain unchanged.
+Legacy integration containers and volumes remain preserved.
+
+### 17.3 Unified Redis Infrastructure
+
+- Redis 8.2.11-bookworm.
+- Host: 127.0.0.1.
+- Port: 6379.
+- Development database: 0.
+- Integration database: 1.
+- Existing local Redis container reused.
+- No additional local Redis instance created.
+- Redis recovery-gate ownership and cleanup corrected.
+- Developer-specific container selection supported.
+- Integration tests must execute sequentially.
+
+Never flush shared Redis databases or delete existing volumes.
+
+### 17.4 Common Environment Variables
+
+Required credentials:
+
+- TEST_DB_OWNER_PASSWORD
+- TEST_DB_PASSWORD
+- REDIS_TEST_PASSWORD
+
+Optional local Redis configuration:
+
+- REDIS_TEST_CONTAINER
+- REDIS_TEST_HOST
+- REDIS_TEST_PORT
+
+Default Redis container: commercial-banking-redis-redis-1.
+
+Actual credentials must remain outside source control.
+Existing PostgreSQL volumes retain their initialized passwords.
+The .env.example file does not export PowerShell variables.
+
+### 17.5 Spring and Maven Test Configuration
+
+- Common integration-test-common.properties introduced.
+- application-test.properties and
+  application-integration.properties share configuration.
+- Surefire 3.6.1 executes unit and isolated tests.
+- Failsafe 3.6.1 executes integration tests.
+- Required integration suites no longer silently skip.
+- Five database-backed test classes renamed to IT conventions.
+- Mockito explicitly configured as a Java agent in both modules.
+- Test execution and report validation are mandatory.
+
+### 17.6 Local Test Automation
+
+Shared scripts:
+
+- dev/set-test-env.ps1
+- dev/start-test-infrastructure.ps1
+- dev/prepare-test-databases.ps1
+- dev/seed-integration-fixtures.sql
+- dev/run-tests.ps1
+- dev/validate-test-reports.ps1
+
+Supported commands:
+
+```powershell
+.\dev\run-tests.ps1 -Mode Unit
+.\dev\run-tests.ps1 -Mode Integration
+.\dev\run-tests.ps1 -Mode All
+```
+
+Unit mode does not require running Docker containers.
+
+Integration and All modes prepare PostgreSQL and Redis,
+validate schema and fixtures, execute tests and validate reports.
+
+The fixture script inserts required synthetic records only
+when the fixture tables are empty and validates existing records.
+Production Flyway migrations remain unchanged.
+
+### 17.7 GitHub Actions CI
+
+Workflow: .github/workflows/build.yml
+
+Implemented:
+
+- Java 21 configuration.
+- Disposable PostgreSQL and Redis infrastructure.
+- Fresh schema initialization and fixture preparation.
+- All four integration database readiness checks.
+- Runtime database privilege validation.
+- Surefire and Failsafe execution.
+- Independent Keycloak listener verification.
+- Test report validation.
+- Redis cleanup verification.
+- Application and listener artifact publication.
+- Disposable CI infrastructure cleanup.
+
+Updated GitHub Actions:
+
+- actions/checkout@v5
+- actions/setup-java@v5
+- actions/upload-artifact@v6
+
+Last successful CI baseline:
+
+- Commit: dcf9494
+- Workflow run: 48303449308
+- Tests passed: 905
+
+Latest dependency and portability changes require a new CI run.
+
+### 17.8 Dependency Security Maintenance
+
+| Dependency | Previous | Updated |
+|---|---|---|
+| Tomcat modules | 11.0.27 | 11.0.29 |
+| Hibernate ORM | 7.4.15.Final | 7.4.17.Final |
+| PostgreSQL JDBC | 42.7.14 | 42.7.15 |
+| Objenesis - both modules | 3.3 | 3.6 |
+| Android JSON | Legacy version | Excluded |
+| JSON-java | Absent | 20260814 |
+
+Spring Boot remains at 4.2.0.
+Java remains at 21.
+Keycloak remains at 26.8.2.
+
+JSON-java and Objenesis remain test-scoped.
+Runtime dependency isolation and full local regression passed.
+
+Review temporary version overrides when suitable Spring Boot
+maintenance releases become available.
+
+### 17.9 Keycloak Server Dependency Inspection
+
+| Dependency | Maven version | Actual server image |
+|---|---|---|
+| Jackson Databind | 2.21.7 | 2.21.7 |
+| Jackson CBOR | 2.20.1 | 2.21.7 |
+| Commons Codec | 1.11 | 1.22.1 |
+| Keycloak Common | 26.8.2 | 26.8.2 |
+| OpenTelemetry API | 1.62.0 | 1.62.0 |
+
+The server image was inspected without starting Keycloak.
+
+Provider JAR inspection confirmed that the inspected
+third-party packages and nested dependency JARs were absent.
+
+Changing provided dependencies in the listener POM does not
+automatically patch the deployed Keycloak server.
+
+No manual server library replacement was performed.
+
+### 17.10 Final Local Regression
+
+Verification date: 9 December 2026.
+
+| Suite | Reports | Tests | Passed | Failures | Errors | Skipped |
+|---|---:|---:|---:|---:|---:|---:|
+| Surefire | 71 | 684 | 684 | 0 | 0 | 0 |
+| Failsafe | 16 | 146 | 146 | 0 | 0 | 0 |
+| Keycloak listener | 7 | 75 | 75 | 0 | 0 | 0 |
+| Total | 94 | 905 | 905 | 0 | 0 | 0 |
+
+Failsafe summary cross-check passed.
+All required application test reports validated successfully.
+
+Artifacts:
+
+- Application JAR: 73532432 bytes.
+- Keycloak listener JAR: 37142 bytes.
+
+Redis verification:
+
+| Database | Before | After |
+|---|---:|---:|
+| Development DB 0 | 1 | 1 |
+| Integration DB 1 | 0 | 0 |
+
+Redis DB 1 scan returned no remaining keys.
+DB 0 key count remained unchanged.
+
+Negative configuration scenarios verified:
+
+- External datasource URL rejected.
+- External Flyway URL rejected.
+- External Redis host rejected.
+- Unexpected Redis port rejected.
+- Nonexistent Redis container rejected before startup.
+
+Developer-specific container selection was verified locally.
+Actual Developer 1 environment verification remains pending.
+
+### 17.11 Developer 1 Setup
+
+Preserve existing local changes, stashes and database volumes.
+
+Identify the existing Redis container:
+
+```powershell
+docker ps -a --format "{{.Names}}"
+```
+
+Configure the container name if different from the default:
+
+```powershell
+$env:REDIS_TEST_CONTAINER = "your-existing-redis-container"
+```
+
+Configure the required test credentials privately.
+Stop any conflicting PostgreSQL integration container.
+
+Execute:
+
+```powershell
+.\dev\run-tests.ps1 -Mode All
+```
+
+Then execute the listener regression:
+
+```powershell
+mvn --batch-mode --no-transfer-progress -f keycloak-session-listener/pom.xml clean verify
+```
+
+Expected combined baseline: 905 passing tests.
+
+### 17.12 Git History
+
+| Commit | Description |
+|---|---|
+| 50d5e1b | D2.3 merge into dev |
+| 32b0e3a | Unified testing foundation |
+| 338ffee | GitHub Actions version migration attempt |
+| 3320ed3 | Corrected repository checkout configuration |
+| dcf9494 | Completed setup-java v5 migration |
+
+Final dependency, portability and documentation changes
+are pending commit and push.
+
+### 17.13 Outstanding Concerns
+
+- Final GitHub CI execution and Developer 1 review.
+- Developer 1 independent environment verification.
+- Keycloak security advisories:
+  - CVE-2026-110879
+  - CVE-2026-106554
+  - CVE-2026-133537
+  - CVE-2026-118259
+- Additional Tomcat advisory applicability review.
+- Comprehensive container vulnerability scanning.
+- Rotation of previously exposed local Redis credentials.
+- Deprecated Keycloak API maintenance.
+- Retirement of obsolete Compose configurations.
+- Production identity-provider least-privilege review.
+- Remaining live session lifecycle and timeout verification.
+- D2.3 same-administrator command serialization review.
+- D2.3 ordinary active member live authorization verification.
+
+Relevant technical debt updates:
+
+- TD-012: D2.3 integrated.
+- TD-013: PostgreSQL consolidation verified; legacy retirement pending.
+- TD-014: Redis configuration and cleanup corrected.
+- TD-015: Maven integration discovery and CI implemented.
+- TD-016: Concurrency and performance review pending.
+- TD-017: Feature flag corrected; live member verification pending.
+
+Successful functional regression is not production security approval.
+
+### 17.14 Completion and Next Steps
+
+- UIT.1 through UIT.10: Completed locally.
+- UIT.11.1: Consolidated local development report prepared.
+- UIT.11.2: Developer synchronization document updated.
+- UIT.11.3: Final commit and push pending.
+- UIT.11.4: Final CI verification pending.
+- UIT.11.5: Developer 1 review and merge pending.
+- UIT.11.6: Feature branch synchronization pending.
+
+Developer 2 will resume D2.4 after shared integration.
+Developer 1 will continue the next approved Bank Administration task.
+
+No new production business rules, API contracts or database
+migrations were introduced by UIT.
+
+Detailed development reports remain local and must not be committed.
+
+**Local Status: COMPLETED AND VERIFIED - 905 tests passed.**
+
+**Integration Status: PARTIALLY COMPLETED - CI, review and merge pending.**

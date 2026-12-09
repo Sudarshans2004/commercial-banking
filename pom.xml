@@ -23,6 +23,26 @@
       <!-- Default JVM arguments for test execution.
      Allows late property evaluation by Surefire and Failsafe. -->
       <argLine/>
+      <!--
+    Temporary security overrides for Spring Boot-managed
+    runtime dependencies.
+
+    Keep the existing framework version and apply compatible
+    maintenance releases for affected libraries.
+
+    Review and remove these overrides when a future stable
+    Spring Boot release manages suitable patched versions.
+-->
+
+      <!-- Address reported embedded Tomcat security advisories.
+           Keep core, WebSocket and EL modules version-aligned. -->
+      <tomcat.version>11.0.29</tomcat.version>
+
+      <!-- PostgreSQL JDBC security maintenance release. -->
+      <postgresql.version>42.7.15</postgresql.version>
+
+      <!-- Hibernate ORM security maintenance release. -->
+      <hibernate.version>7.4.17.Final</hibernate.version>
   </properties>
 
   <dependencies>
@@ -72,27 +92,78 @@
       <scope>runtime</scope>
     </dependency>
 
-    <!-- Test dependencies -->
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-test</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-data-jpa-test</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-webmvc-test</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-security-test</artifactId>
-      <scope>test</scope>
-    </dependency>
+      <!-- ==================================================
+       Test dependencies
+       ================================================== -->
+
+      <dependency>
+          <groupId>org.springframework.boot</groupId>
+          <artifactId>spring-boot-starter-test</artifactId>
+          <scope>test</scope>
+
+          <!-- Remove the unmaintained Android JSON parser.
+               CVE-2026-110974 has no patched artifact version. -->
+          <exclusions>
+              <exclusion>
+                  <groupId>com.vaadin.external.google</groupId>
+                  <artifactId>android-json</artifactId>
+              </exclusion>
+          </exclusions>
+      </dependency>
+
+      <dependency>
+          <groupId>org.springframework.boot</groupId>
+          <artifactId>spring-boot-data-jpa-test</artifactId>
+          <scope>test</scope>
+      </dependency>
+
+      <dependency>
+          <groupId>org.springframework.boot</groupId>
+          <artifactId>spring-boot-starter-webmvc-test</artifactId>
+          <scope>test</scope>
+
+          <!-- Prevent Android JSON from being reintroduced
+               through the Web MVC testing starter. -->
+          <exclusions>
+              <exclusion>
+                  <groupId>com.vaadin.external.google</groupId>
+                  <artifactId>android-json</artifactId>
+              </exclusion>
+          </exclusions>
+      </dependency>
+
+      <dependency>
+          <groupId>org.springframework.boot</groupId>
+          <artifactId>spring-boot-starter-security-test</artifactId>
+          <scope>test</scope>
+
+          <!-- Prevent Android JSON from being reintroduced
+               through the security testing starter. -->
+          <exclusions>
+              <exclusion>
+                  <groupId>com.vaadin.external.google</groupId>
+                  <artifactId>android-json</artifactId>
+              </exclusion>
+          </exclusions>
+      </dependency>
+
+      <!-- Maintained JSON implementation used by JSONAssert.
+           Restricted to the test classpath. -->
+      <dependency>
+          <groupId>org.json</groupId>
+          <artifactId>json</artifactId>
+          <version>20260814</version>
+          <scope>test</scope>
+      </dependency>
+
+      <!-- Override Mockito's transitive Objenesis dependency.
+           Address CVE-2026-116486 without upgrading Mockito. -->
+      <dependency>
+          <groupId>org.objenesis</groupId>
+          <artifactId>objenesis</artifactId>
+          <version>3.6</version>
+          <scope>test</scope>
+      </dependency>
 
 
 

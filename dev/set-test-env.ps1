@@ -51,6 +51,13 @@ $env:D22_TEST_DB_OWNER = "banking_owner"
 # --------------------------------------------------
 # Report configuration status without exposing secrets.
 # --------------------------------------------------
+# Allow each developer to reuse their existing Redis container.
+# Preserve the current environment as the default.
+# Never automatically create another Redis instance.
+if ([string]::IsNullOrWhiteSpace($env:REDIS_TEST_CONTAINER)) {
+
+    $env:REDIS_TEST_CONTAINER = "commercial-banking-redis-redis-1"
+}
 # --------------------------------------------------
 # Common Redis integration test configuration
 # --------------------------------------------------
@@ -114,6 +121,8 @@ Write-Host ""
 Write-Host "Redis integration environment configured." -ForegroundColor Green
 Write-Host ""
 
+# Report the selected Redis environment without exposing passwords.
+Write-Host "Container: $env:REDIS_TEST_CONTAINER"
 Write-Host "Host: $env:REDIS_TEST_HOST"
 Write-Host "Port: $env:REDIS_TEST_PORT"
 Write-Host "Integration database: 1"

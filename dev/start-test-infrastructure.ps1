@@ -17,12 +17,8 @@ $ErrorActionPreference = "Stop"
 # directory from which the developer executes this script.
 $projectRoot = Split-Path -Parent $PSScriptRoot
 
+# Use the standard PostgreSQL integration Compose project.
 $postgresProject = "commercial-banking-it"
-$postgresContainer = "commercial-banking-it-postgres-1"
-
-# Reuse our existing Redis container.
-# Do not create another Redis environment.
-$redisContainer = "commercial-banking-redis-redis-1"
 
 Push-Location $projectRoot
 
@@ -34,6 +30,9 @@ try {
 
     # Configure common test credentials and database URLs.
     & "$PSScriptRoot/set-test-env.ps1"
+    # Resolve the developer-specific Redis container only after
+    # the common test environment has been configured.
+    $redisContainer = $env:REDIS_TEST_CONTAINER
 
     # Verify that Docker Engine is available.
     docker info --format "{{.ServerVersion}}"
@@ -53,13 +52,45 @@ try {
         throw "Invalid PostgreSQL Compose configuration."
     }
 
-    # Verify that the existing Redis container is available.
-    # Fail instead of silently creating another Redis server.
-    docker inspect $redisContainer | Out-Null
+    # Verify that the selected Redis container already exists.
+    # Do not create a replacement when configuration is incorrect.
+    docker inspect --type container $redisContainer | Out-Null
 
     if ($LASTEXITCODE -ne 0) {
-        throw "Existing Redis container was not found."
+
+        throw "Existing Redis container was not found: $redisContainer"
     }
+
+    # Inspect the configured host port mapping.
+    # This works even when the selected container is stopped.
+    $portBindingsJson = docker inspect `
+        --type container `
+        --format '{{json .HostConfig.PortBindings}}' `
+        $redisContainer
+
+    if ($LASTEXITCODE -ne 0) {
+
+        throw "Unable to inspect Redis container port bindings."
+    }
+
+    $portBindings = $portBindingsJson | ConvertFrom-Json
+
+    # The selected container must expose Redis through the same
+    # local endpoint that the integration tests will connect to.
+    $matchingBindings = @(
+        $portBindings.'6379/tcp' |
+            Where-Object {
+                $_.HostIp -eq "127.0.0.1" -and
+                $_.HostPort -eq "6379"
+            }
+    )
+
+    if ($matchingBindings.Count -eq 0) {
+
+        throw "Selected Redis container must publish 127.0.0.1:6379."
+    }
+
+    Write-Host "Selected Redis container: $redisContainer"
 
     # Start PostgreSQL using the established Compose project.
     # Preserve the existing container and database volume.
@@ -115,8 +146,12 @@ try {
 
     foreach ($database in $databases) {
 
-        $actualDatabase = docker exec `
-            $postgresContainer `
+        # Address PostgreSQL through its Compose service instead
+        # of depending on Docker's generated container name.
+        $actualDatabase = docker compose `
+            -f compose.it.yaml `
+            -p $postgresProject `
+            exec -T postgres `
             psql -X `
             -v ON_ERROR_STOP=1 `
             -U banking_owner `
