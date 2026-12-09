@@ -18,7 +18,6 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -33,15 +32,43 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
  * Uses the real committed Flyway migrations and PostgreSQL. Run only against a
  * disposable database named d21_*_test with the banking_app role bootstrapped.
  */
-@EnabledIfEnvironmentVariable(named = "D21_TEST_DB_URL", matches = ".+")
-class CompanyUserPostgresTest {
+
+class CompanyUserPostgresIT {
     @Test
     void mapsMergedSchemaAndListsOnlyCurrentTenantAcrossTiedKeys() throws Exception {
+        // Fail explicitly when the dedicated integration database
+// has not been configured instead of silently skipping tests.
         String url = System.getenv("D21_TEST_DB_URL");
+
+        assertNotNull(
+                url,
+                "D21_TEST_DB_URL must be configured"
+        );
+
+        assertFalse(
+                url.isBlank(),
+                "D21_TEST_DB_URL must not be blank"
+        );
         assertTrue(url.matches("jdbc:postgresql://[^/]+/d21_[a-z0-9_]+_test"),
                 "Use a dedicated disposable D2.1 test database");
         String owner = System.getenv("D21_TEST_DB_OWNER");
-        String ownerPassword = System.getenv("D21_TEST_DB_OWNER_PASSWORD");
+        String ownerPassword =System.getenv("TEST_DB_OWNER_PASSWORD");
+        // Require the expected migration owner for fixture administration.
+        assertEquals(
+                "banking_owner",
+                owner,
+                "Integration tests require the banking_owner role"
+        );
+
+        // Fail before starting Spring if credentials are missing.
+        assertNotNull(ownerPassword, "TEST_DB_OWNER_PASSWORD is required");
+        assertFalse(ownerPassword.isBlank());
+
+        String runtimePassword = System.getenv("TEST_DB_PASSWORD");
+
+        assertNotNull(runtimePassword, "TEST_DB_PASSWORD is required");
+        assertFalse(runtimePassword.isBlank());
+
         var app = new SpringApplication(CommercialBankingApplication.class);
         CompanyUserListAuthority authority =
                 mock(CompanyUserListAuthority.class);
@@ -67,8 +94,7 @@ class CompanyUserPostgresTest {
                 // Connect to the dedicated D2.1 PostgreSQL database.
                 "--spring.datasource.url=" + url,
                 "--spring.datasource.username=banking_app",
-                "--spring.datasource.password="
-                        + System.getenv("D21_TEST_DB_PASSWORD"),
+                "--spring.datasource.password=" + runtimePassword,
 
                 // Use the dedicated PostgreSQL integration database.
                 "--spring.datasource.driver-class-name=org.postgresql.Driver",
@@ -154,7 +180,19 @@ class CompanyUserPostgresTest {
     void listsUsersOnlyForCurrentlyAuthorizedCompanyAdmin()
             throws Exception {
 
+        // Fail explicitly when the dedicated integration database
+// has not been configured instead of silently skipping tests.
         String url = System.getenv("D21_TEST_DB_URL");
+
+        assertNotNull(
+                url,
+                "D21_TEST_DB_URL must be configured"
+        );
+
+        assertFalse(
+                url.isBlank(),
+                "D21_TEST_DB_URL must not be blank"
+        );
 
         assertTrue(url.matches(
                         "jdbc:postgresql://[^/]+/d21_[a-z0-9_]+_test"),
@@ -164,7 +202,22 @@ class CompanyUserPostgresTest {
                 System.getenv("D21_TEST_DB_OWNER");
 
         String ownerPassword =
-                System.getenv("D21_TEST_DB_OWNER_PASSWORD");
+                System.getenv("TEST_DB_OWNER_PASSWORD");
+        // Require the expected migration owner for fixture administration.
+        assertEquals(
+                "banking_owner",
+                owner,
+                "Integration tests require the banking_owner role"
+        );
+
+// Fail before starting Spring if credentials are missing.
+        assertNotNull(ownerPassword, "TEST_DB_OWNER_PASSWORD is required");
+        assertFalse(ownerPassword.isBlank());
+
+        String runtimePassword = System.getenv("TEST_DB_PASSWORD");
+
+        assertNotNull(runtimePassword, "TEST_DB_PASSWORD is required");
+        assertFalse(runtimePassword.isBlank());
 
         var app = new SpringApplication(
                 CommercialBankingApplication.class);
@@ -178,8 +231,7 @@ class CompanyUserPostgresTest {
                 // Connect to the dedicated D2.1 PostgreSQL database.
                 "--spring.datasource.url=" + url,
                 "--spring.datasource.username=banking_app",
-                "--spring.datasource.password="
-                        + System.getenv("D21_TEST_DB_PASSWORD"),
+                "--spring.datasource.password=" + runtimePassword,
 
                 // Use the dedicated PostgreSQL integration database.
                 "--spring.datasource.driver-class-name=org.postgresql.Driver",

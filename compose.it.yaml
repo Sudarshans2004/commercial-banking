@@ -10,24 +10,29 @@ services:
 
     environment:
 
-      # Dedicated database for D2.2 integration tests.
+      # Initial database for the combined integration environment.
+      # Additional isolated test databases are provisioned by
+      # dev/init-it.sh during first-time initialization.
       POSTGRES_DB: d22_users_test
 
       # Database owner responsible for Flyway migrations.
       POSTGRES_USER: banking_owner
 
-      # Read credentials from the existing .env file.
-      POSTGRES_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD}
+      # Integration database owner credentials.
+      # Keep test credentials independent of development credentials.
+      POSTGRES_PASSWORD: ${TEST_DB_OWNER_PASSWORD:?set TEST_DB_OWNER_PASSWORD}
 
-      # Password for the restricted application user.
-      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      # Restricted integration database runtime credentials.
+      # The internal DB_PASSWORD name is required by init-it.sh.
+      DB_PASSWORD: ${TEST_DB_PASSWORD:?set TEST_DB_PASSWORD}
 
     volumes:
 
       # Separate storage from the development database.
       - pgdata_it:/var/lib/postgresql
 
-      # Initialize the restricted application database role.
+      # Initialize the restricted runtime role and provision
+      # isolated integration databases for both developers.
       - ./dev/init-it.sh:/docker-entrypoint-initdb.d/10-runtime.sh:ro
 
     # Verify that PostgreSQL is ready to accept connections.

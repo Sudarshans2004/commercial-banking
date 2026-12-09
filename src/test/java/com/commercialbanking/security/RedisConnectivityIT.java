@@ -27,7 +27,9 @@ class RedisConnectivityIT {
 
                             // Use the Redis test connection configuration.
                             "spring.data.redis.host=${REDIS_TEST_HOST:127.0.0.1}",
-                            "spring.data.redis.port=${REDIS_TEST_PORT:6380}",
+                            // Reuse the local Redis server by default.
+                            // CI can override the test port when necessary.
+                            "spring.data.redis.port=${REDIS_TEST_PORT:6379}",
                             "spring.data.redis.password=${REDIS_TEST_PASSWORD}",
 
                             // Protect development sessions by using database 1.
