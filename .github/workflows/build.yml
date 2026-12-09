@@ -9,87 +9,620 @@ jobs:
   verify:
     runs-on: ubuntu-latest
 
+    timeout-minutes: 30
+
     env:
+
+      # ==================================================
+      # Disposable CI infrastructure configuration
+      #
+      # These credentials are used only by temporary
+      # GitHub Actions containers.
+      #
+      # Never use actual development or production secrets.
+      # ==================================================
+
+      COMPOSE_PROJECT_NAME: commercial-banking-ci
+
+      COMPOSE_FILE: compose.it.yaml:compose.redis.yaml
+
+      JAVA_TOOL_OPTIONS: '-Duser.timezone=UTC'
+
+      # ==================================================
+      # Application database compatibility configuration
+      # ==================================================
+
       DB_PASSWORD: disposable-runtime
       DB_OWNER_PASSWORD: disposable-owner
       DB_URL: jdbc:postgresql://127.0.0.1:5434/banking_shared_test
       DB_USER: banking_app
       DB_MIGRATION_USER: banking_owner
 
-      SPRING_PROFILES_ACTIVE: test
+      # ==================================================
+      # Common PostgreSQL integration credentials
+      # ==================================================
 
       TEST_DB_PASSWORD: disposable-runtime
       TEST_DB_OWNER_PASSWORD: disposable-owner
 
+      # ==================================================
+      # D2.1 - Company user listing integration database
+      # ==================================================
+
       D21_TEST_DB_URL: jdbc:postgresql://127.0.0.1:5434/d21_users_test
       D21_TEST_DB_OWNER: banking_owner
-      D21_TEST_DB_OWNER_PASSWORD: disposable-owner
-      D21_TEST_DB_PASSWORD: disposable-runtime
+
+      # ==================================================
+      # D2.2 and D2.3 - Company user integration database
+      # ==================================================
 
       D22_TEST_DB_URL: jdbc:postgresql://127.0.0.1:5434/d22_users_test
       D22_TEST_DB_OWNER: banking_owner
-      D22_TEST_DB_OWNER_PASSWORD: disposable-owner
-      D22_TEST_DB_PASSWORD: disposable-runtime
 
-      BANKING_IDENTITY_EVENTS_ENABLED: 'false'
+      # ==================================================
+      # Redis integration configuration
+      #
+      # Docker Compose and integration tests must use
+      # matching credentials.
+      # ==================================================
+
+      REDIS_PASSWORD: disposable-redis-test
+
+      REDIS_TEST_HOST: 127.0.0.1
+      REDIS_TEST_PORT: '6379'
+      REDIS_TEST_PASSWORD: disposable-redis-test
 
     steps:
-      - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      # ==================================================
+      # 1. Checkout repository
+      # ==================================================
+
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
           cache: maven
 
-      # Start the isolated PostgreSQL test infrastructure.
-      - name: Start PostgreSQL integration database
-        run: docker compose -f compose.it.yaml -p commercial-banking-ci up -d --wait
+      # ==================================================
+      # 2. Configure Java and Maven
+      # ==================================================
 
-      # Verify all dedicated test databases were initialized.
+      - name: Set up Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      # Display environment versions for troubleshooting.
+
+      - name: Verify build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          java -version
+          mvn --version
+          docker --version
+          docker compose version
+
+      # ==================================================
+      # 3. Validate Docker Compose configuration
+      #
+      # Do not print resolved environment credentials.
+      # ==================================================
+
+      - name: Validate CI infrastructure configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          docker compose config --quiet
+          docker compose config --services
+
+      # ==================================================
+      # 4. Start PostgreSQL and Redis
+      #
+      # Both services belong to the same disposable
+      # Compose project.
+      #
+      # Wait until both containers are healthy.
+      # ==================================================
+
+      - name: Start CI integration infrastructure
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          docker compose up -d --wait
+
+          docker compose ps
+
+      # ==================================================
+      # 5. Verify PostgreSQL database availability
+      #
+      # Verify authenticated TCP connections using both
+      # the migration-owner and restricted runtime roles.
+      # ==================================================
+
       - name: Verify test database availability
+        shell: bash
         run: |
-          for database in banking_shared_test d21_users_test d22_users_test
+          set -euo pipefail
+
+          for database in \
+            banking_test \
+            banking_shared_test \
+            d21_users_test \
+            d22_users_test
           do
-            docker compose -f compose.it.yaml -p commercial-banking-ci exec -T postgres \
-              psql -X -v ON_ERROR_STOP=1 -U banking_owner \
-              -d "$database" -c "SELECT current_database();"
+
+            owner_result=$(docker compose exec -T \
+              -e PGPASSWORD="$TEST_DB_OWNER_PASSWORD" \
+              postgres \
+              psql -X \
+              -v ON_ERROR_STOP=1 \
+              -h 127.0.0.1 \
+              -U banking_owner \
+              -d "$database" \
+              -Atc "SELECT current_database() || ':' || current_user;")
+
+            test "$owner_result" = "$database:banking_owner"
+
+            runtime_result=$(docker compose exec -T \
+              -e PGPASSWORD="$TEST_DB_PASSWORD" \
+              postgres \
+              psql -X \
+              -v ON_ERROR_STOP=1 \
+              -h 127.0.0.1 \
+              -U banking_app \
+              -d "$database" \
+              -Atc "SELECT current_database() || ':' || current_user;")
+
+            test "$runtime_result" = "$database:banking_app"
+
+            echo "Database ready: $database"
+            echo "Migration owner and runtime access verified."
+
           done
 
-      # Execute the Maven verification suite against PostgreSQL.
-      - name: Build and test
-        run: >
-          mvn --batch-mode --no-transfer-progress
-          -Dapp.identity.events.enabled=false
-          -Dspring.data.redis.database=1
-          clean verify
+      # ==================================================
+      # 6. Verify Redis readiness
+      #
+      # The CI Redis instance must initially contain
+      # no development or integration data.
+      # ==================================================
 
-      # Preserve the restricted runtime database role.
-      - name: Verify runtime schema privileges
+      - name: Verify Redis integration readiness
+        shell: bash
         run: |
-          for database in banking_shared_test d21_users_test d22_users_test
-          do
-            rights=$(docker compose -f compose.it.yaml -p commercial-banking-ci exec -T postgres \
-              psql -X -v ON_ERROR_STOP=1 -U banking_owner -d "$database" -Atc \
-              "SELECT has_schema_privilege('banking_app','public','CREATE') OR has_database_privilege('banking_app',current_database(),'CREATE,TEMP')")
+          set -euo pipefail
 
-            test "$rights" = f
+          for database in 0 1
+          do
+
+            response=$(docker compose exec -T \
+              -e REDISCLI_AUTH="$REDIS_TEST_PASSWORD" \
+              redis \
+              redis-cli -n "$database" PING)
+
+            test "$response" = "PONG"
+
+            key_count=$(docker compose exec -T \
+              -e REDISCLI_AUTH="$REDIS_TEST_PASSWORD" \
+              redis \
+              redis-cli -n "$database" DBSIZE)
+
+            test "$key_count" = "0"
+
+            echo "Redis database $database authenticated and empty."
+
           done
 
-      - uses: actions/upload-artifact@v4
+      # ==================================================
+      # 7. Prepare PostgreSQL schema
+      #
+      # Reuse the existing PostgreSqlSchemaIT instead of
+      # introducing a separate Flyway Maven plugin.
+      #
+      # Spring Boot applies Flyway migrations and Hibernate
+      # validates the resulting schema.
+      # ==================================================
+
+      - name: Prepare PostgreSQL integration schema
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mvn --batch-mode \
+            --no-transfer-progress \
+            test-compile \
+            -Dit.test=PostgreSqlSchemaIT \
+            failsafe:integration-test \
+            failsafe:verify
+
+      # ==================================================
+      # 8. Initialize required integration fixtures
+      #
+      # Execute the same fixture SQL used by local
+      # development.
+      #
+      # The SQL script protects existing data, validates
+      # fixture identities and commits atomically.
+      # ==================================================
+
+      - name: Prepare integration test fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          docker compose exec -T \
+            postgres \
+            psql -X \
+            -v ON_ERROR_STOP=1 \
+            -v "bank_staff_issuer=http://localhost:8180/realms/bank-staff" \
+            -U banking_owner \
+            -d banking_test \
+            < dev/seed-integration-fixtures.sql
+
+      # ==================================================
+      # 9. Execute complete application verification
+      #
+      # Surefire:
+      #   Unit and isolated application tests.
+      #
+      # Failsafe:
+      #   PostgreSQL, Redis and application integration tests.
+      #
+      # Maven clean removes the targeted schema preparation
+      # report before executing the complete test suite.
+      #
+      # Do not globally override Spring profiles or Redis
+      # settings because individual tests configure them.
+      # ==================================================
+
+      - name: Build and test banking application
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mvn --batch-mode \
+            --no-transfer-progress \
+            clean verify
+
+      # ==================================================
+      # 10. Independently validate test reports
+      #
+      # Reuse the local PowerShell validator.
+      #
+      # Reject missing reports, skipped tests, failures,
+      # errors, flaky tests and unexpected test-count drops.
+      #
+      # Current minimum application baseline:
+      #   Surefire: 684 tests
+      #   Failsafe: 146 tests
+      # ==================================================
+
+      - name: Validate application test reports
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          & "./dev/validate-test-reports.ps1" -Mode All
+
+      # ==================================================
+      # 11. Verify restricted runtime database privileges
+      #
+      # The banking_app role must not have permission
+      # to create schemas, tables or temporary objects
+      # through database/schema CREATE or TEMP grants.
+      # ==================================================
+
+      - name: Verify runtime database privileges
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for database in \
+            banking_test \
+            banking_shared_test \
+            d21_users_test \
+            d22_users_test
+          do
+
+            rights=$(docker compose exec -T \
+              postgres \
+              psql -X \
+              -v ON_ERROR_STOP=1 \
+              -U banking_owner \
+              -d "$database" \
+              -Atc "
+                SELECT
+                  has_database_privilege(
+                    'banking_app',
+                    current_database(),
+                    'CONNECT'
+                  )
+                  AND has_schema_privilege(
+                    'banking_app',
+                    'public',
+                    'USAGE'
+                  )
+                  AND NOT has_schema_privilege(
+                    'banking_app',
+                    'public',
+                    'CREATE'
+                  )
+                  AND NOT has_database_privilege(
+                    'banking_app',
+                    current_database(),
+                    'CREATE'
+                  )
+                  AND NOT has_database_privilege(
+                    'banking_app',
+                    current_database(),
+                    'TEMP'
+                  );
+              ")
+
+            test "$rights" = "t"
+
+            echo "Restricted runtime privileges verified: $database"
+
+          done
+
+          role_safe=$(docker compose exec -T \
+            postgres \
+            psql -X \
+            -v ON_ERROR_STOP=1 \
+            -U banking_owner \
+            -d postgres \
+            -Atc "
+              SELECT
+                rolcanlogin
+                AND NOT rolsuper
+                AND NOT rolcreatedb
+                AND NOT rolcreaterole
+                AND NOT rolreplication
+                AND NOT rolbypassrls
+              FROM pg_roles
+              WHERE rolname = 'banking_app';
+            ")
+
+          test "$role_safe" = "t"
+
+          echo "Restricted runtime role attributes verified."
+
+      # ==================================================
+      # 12. Verify Redis cleanup and logical DB isolation
+      #
+      # Integration tests must not leave residual keys.
+      #
+      # Never use FLUSHDB or FLUSHALL to hide test cleanup
+      # problems.
+      # ==================================================
+
+      - name: Verify Redis integration cleanup
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for database in 0 1
+          do
+
+            key_count=$(docker compose exec -T \
+              -e REDISCLI_AUTH="$REDIS_TEST_PASSWORD" \
+              redis \
+              redis-cli -n "$database" DBSIZE)
+
+            if [ "$key_count" != "0" ]; then
+              echo "Unexpected Redis keys in database $database"
+
+              docker compose exec -T \
+                -e REDISCLI_AUTH="$REDIS_TEST_PASSWORD" \
+                redis \
+                redis-cli -n "$database" --scan
+
+              exit 1
+            fi
+
+            echo "Redis database $database is empty."
+
+          done
+
+      # ==================================================
+      # 13. Build and test Keycloak session listener
+      #
+      # The listener is an independent Maven project.
+      # The main application Maven build does not execute
+      # its tests automatically.
+      #
+      # A running Keycloak server is not required for
+      # the existing listener unit tests.
+      # ==================================================
+
+      - name: Build and test Keycloak session listener
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mvn --batch-mode \
+            --no-transfer-progress \
+            -f keycloak-session-listener/pom.xml \
+            -DfailIfNoTests=true \
+            clean verify
+
+      # ==================================================
+      # 14. Validate Keycloak listener test reports
+      #
+      # Keep the listener results separate from the
+      # main banking application's test baseline.
+      # ==================================================
+
+      - name: Validate Keycloak listener test reports
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $reportDirectory = "keycloak-session-listener/target/surefire-reports"
+
+          if (-not (Test-Path $reportDirectory -PathType Container)) {
+              throw "Keycloak listener test report directory is missing."
+          }
+
+          $reports = @(
+              Get-ChildItem `
+                  -Path $reportDirectory `
+                  -Filter "TEST-*.xml" `
+                  -File
+          )
+
+          if ($reports.Count -eq 0) {
+              throw "No Keycloak listener test reports found."
+          }
+
+          $tests = 0
+          $failures = 0
+          $errors = 0
+          $skipped = 0
+
+          foreach ($report in $reports) {
+
+              [xml]$xml = Get-Content -Raw $report.FullName
+
+              $suite = $xml.DocumentElement
+
+              if ($suite.LocalName -ne "testsuite") {
+                  throw "Invalid test report: $($report.Name)"
+              }
+
+              foreach ($field in @("tests", "failures", "errors", "skipped")) {
+
+                  [int]$count = 0
+
+                  if (
+                      -not ([int]::TryParse(
+                          $suite.GetAttribute($field),
+                          [ref]$count
+                      )) -or
+                      $count -lt 0
+                  ) {
+                      throw "Invalid test count: $($report.Name): $field"
+                  }
+              }
+
+              $tests += [int]$suite.GetAttribute("tests")
+              $failures += [int]$suite.GetAttribute("failures")
+              $errors += [int]$suite.GetAttribute("errors")
+              $skipped += [int]$suite.GetAttribute("skipped")
+
+              if ($suite.SelectNodes(".//flakyFailure | .//flakyError").Count -gt 0) {
+                  throw "Flaky Keycloak listener test detected."
+              }
+          }
+
+          if (
+              $tests -lt 75 -or
+              $failures -gt 0 -or
+              $errors -gt 0 -or
+              $skipped -gt 0
+          ) {
+              throw "Keycloak listener test report validation failed."
+          }
+
+          Write-Host ""
+          Write-Host "Keycloak session listener test results"
+
+          [PSCustomObject]@{
+              Tests    = $tests
+              Passed   = $tests - $failures - $errors - $skipped
+              Failures = $failures
+              Errors   = $errors
+              Skipped  = $skipped
+          } | Format-Table -AutoSize
+
+          Write-Host "Keycloak listener test reports validated successfully."
+
+      # ==================================================
+      # 15. Upload main application artifact
+      #
+      # Upload only after successful verification.
+      # ==================================================
+
+      - name: Upload application artifact
+        uses: actions/upload-artifact@v6
         with:
           name: application
           path: target/*.jar
+          if-no-files-found: error
 
-      - name: Upload test reports
+      # ==================================================
+      # 16. Upload Keycloak provider artifact
+      # ==================================================
+
+      - name: Upload Keycloak session listener artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: keycloak-session-listener
+          path: keycloak-session-listener/target/*.jar
+          if-no-files-found: error
+
+      # ==================================================
+      # 17. Upload main application test reports
+      #
+      # Preserve reports even if the build fails.
+      # ==================================================
+
+      - name: Upload application test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: test-reports
-          path: target/surefire-reports/
+          path: |
+            target/surefire-reports/
+            target/failsafe-reports/
           if-no-files-found: ignore
 
-      # Remove only the disposable CI environment.
+      # ==================================================
+      # 18. Upload Keycloak listener test reports
+      # ==================================================
+
+      - name: Upload Keycloak listener test reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: keycloak-listener-test-reports
+          path: keycloak-session-listener/target/surefire-reports/
+          if-no-files-found: ignore
+
+      # ==================================================
+      # 19. Collect infrastructure diagnostics on failure
+      # ==================================================
+
+      - name: Collect CI infrastructure diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          docker compose ps -a
+          docker compose logs --tail=100
+
+      # ==================================================
+      # 20. Remove disposable CI infrastructure
+      #
+      # Execute even when migration, testing or report
+      # validation fails.
+      #
+      # This command is intended only for the isolated
+      # GitHub Actions environment.
+      # ==================================================
+
       - name: Stop CI infrastructure
         if: always()
-        run: docker compose -f compose.it.yaml -p commercial-banking-ci down -v
+        shell: bash
+        run: |
+          docker compose down -v --remove-orphans

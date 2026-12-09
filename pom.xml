@@ -20,6 +20,29 @@
 
   <properties>
     <java.version>21</java.version>
+      <!-- Default JVM arguments for test execution.
+     Allows late property evaluation by Surefire and Failsafe. -->
+      <argLine/>
+      <!--
+    Temporary security overrides for Spring Boot-managed
+    runtime dependencies.
+
+    Keep the existing framework version and apply compatible
+    maintenance releases for affected libraries.
+
+    Review and remove these overrides when a future stable
+    Spring Boot release manages suitable patched versions.
+-->
+
+      <!-- Address reported embedded Tomcat security advisories.
+           Keep core, WebSocket and EL modules version-aligned. -->
+      <tomcat.version>11.0.29</tomcat.version>
+
+      <!-- PostgreSQL JDBC security maintenance release. -->
+      <postgresql.version>42.7.15</postgresql.version>
+
+      <!-- Hibernate ORM security maintenance release. -->
+      <hibernate.version>7.4.17.Final</hibernate.version>
   </properties>
 
   <dependencies>
@@ -69,38 +92,212 @@
       <scope>runtime</scope>
     </dependency>
 
-    <!-- Test dependencies -->
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-test</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-data-jpa-test</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-webmvc-test</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-security-test</artifactId>
-      <scope>test</scope>
-    </dependency>
+      <!-- ==================================================
+       Test dependencies
+       ================================================== -->
+
+      <dependency>
+          <groupId>org.springframework.boot</groupId>
+          <artifactId>spring-boot-starter-test</artifactId>
+          <scope>test</scope>
+
+          <!-- Remove the unmaintained Android JSON parser.
+               CVE-2026-110974 has no patched artifact version. -->
+          <exclusions>
+              <exclusion>
+                  <groupId>com.vaadin.external.google</groupId>
+                  <artifactId>android-json</artifactId>
+              </exclusion>
+          </exclusions>
+      </dependency>
+
+      <dependency>
+          <groupId>org.springframework.boot</groupId>
+          <artifactId>spring-boot-data-jpa-test</artifactId>
+          <scope>test</scope>
+      </dependency>
+
+      <dependency>
+          <groupId>org.springframework.boot</groupId>
+          <artifactId>spring-boot-starter-webmvc-test</artifactId>
+          <scope>test</scope>
+
+          <!-- Prevent Android JSON from being reintroduced
+               through the Web MVC testing starter. -->
+          <exclusions>
+              <exclusion>
+                  <groupId>com.vaadin.external.google</groupId>
+                  <artifactId>android-json</artifactId>
+              </exclusion>
+          </exclusions>
+      </dependency>
+
+      <dependency>
+          <groupId>org.springframework.boot</groupId>
+          <artifactId>spring-boot-starter-security-test</artifactId>
+          <scope>test</scope>
+
+          <!-- Prevent Android JSON from being reintroduced
+               through the security testing starter. -->
+          <exclusions>
+              <exclusion>
+                  <groupId>com.vaadin.external.google</groupId>
+                  <artifactId>android-json</artifactId>
+              </exclusion>
+          </exclusions>
+      </dependency>
+
+      <!-- Maintained JSON implementation used by JSONAssert.
+           Restricted to the test classpath. -->
+      <dependency>
+          <groupId>org.json</groupId>
+          <artifactId>json</artifactId>
+          <version>20260814</version>
+          <scope>test</scope>
+      </dependency>
+
+      <!-- Override Mockito's transitive Objenesis dependency.
+           Address CVE-2026-116486 without upgrading Mockito. -->
+      <dependency>
+          <groupId>org.objenesis</groupId>
+          <artifactId>objenesis</artifactId>
+          <version>3.6</version>
+          <scope>test</scope>
+      </dependency>
 
 
 
   </dependencies>
 
-  <build>
-    <plugins>
-      <plugin>
-        <groupId>org.springframework.boot</groupId>
-        <artifactId>spring-boot-maven-plugin</artifactId>
-      </plugin>
-    </plugins>
-  </build>
+    <build>
+        <plugins>
+
+            <!-- Spring Boot application packaging -->
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <!-- UIT.7.6 - Resolve the Mockito agent JAR dynamically -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+
+                <executions>
+                    <execution>
+                        <id>resolve-test-agent</id>
+
+                        <!-- Resolve dependencies before test execution. -->
+                        <phase>initialize</phase>
+
+                        <goals>
+                            <goal>properties</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <!-- UIT.7.4 - Unit and isolated application tests -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.6.1</version>
+
+                <configuration>
+                    <!-- Load Mockito instrumentation when the test JVM starts.
+                     Preserve JVM arguments supplied by other Maven plugins. -->
+                    <!--suppress MavenModelInspection -->
+                    <argLine>@{argLine} -javaagent:"${org.mockito:mockito-core:jar}"</argLine>
+
+                    <!-- Preserve standard Surefire test naming conventions. -->
+                    <includes>
+                        <include>**/Test*.java</include>
+                        <include>**/*Test.java</include>
+                        <include>**/*Tests.java</include>
+                        <include>**/*TestCase.java</include>
+                    </includes>
+
+                    <!-- Infrastructure-dependent tests are executed
+                         separately through Maven Failsafe. -->
+                    <excludes>
+                        <exclude>**/IT*.java</exclude>
+                        <exclude>**/*IT.java</exclude>
+                        <exclude>**/*ITCase.java</exclude>
+                    </excludes>
+
+                    <!-- Fail if automatic discovery finds no tests. -->
+                    <failIfNoTests>true</failIfNoTests>
+
+                    <!-- Keep JUnit execution sequential.
+                         Individual concurrency tests can still
+                         create and coordinate their own threads. -->
+                    <systemPropertyVariables>
+                        <junit.jupiter.execution.parallel.enabled>
+                            false
+                        </junit.jupiter.execution.parallel.enabled>
+                    </systemPropertyVariables>
+
+                </configuration>
+            </plugin>
+
+            <!-- UIT.7.5 - Infrastructure-dependent integration tests -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <version>3.6.1</version>
+
+                <configuration>
+                    <!-- Use explicit Mockito instrumentation for integration tests. -->
+                    <!--suppress MavenModelInspection -->
+                    <argLine>@{argLine} -javaagent:"${org.mockito:mockito-core:jar}"</argLine>
+
+                    <!-- Discover integration tests automatically. -->
+                    <includes>
+                        <include>**/IT*.java</include>
+                        <include>**/*IT.java</include>
+                        <include>**/*ITCase.java</include>
+                    </includes>
+
+                    <!-- Use compiled application classes instead of
+                         the repackaged Spring Boot executable JAR. -->
+                    <classesDirectory>
+                        ${project.build.outputDirectory}
+                    </classesDirectory>
+
+                    <!-- Missing integration tests must fail the build. -->
+                    <failIfNoTests>true</failIfNoTests>
+
+                    <!-- Shared PostgreSQL and Redis fixtures must not
+                         be accessed by parallel test JVMs. -->
+                    <forkCount>1</forkCount>
+                    <reuseForks>true</reuseForks>
+
+                    <systemPropertyVariables>
+
+                        <!-- Execute integration tests sequentially. -->
+                        <junit.jupiter.execution.parallel.enabled>
+                            false
+                        </junit.jupiter.execution.parallel.enabled>
+
+                    </systemPropertyVariables>
+
+                </configuration>
+
+                <executions>
+                    <execution>
+                        <id>default</id>
+                        <goals>
+
+                            <!-- Execute integration tests after packaging. -->
+                            <goal>integration-test</goal>
+
+                            <!-- Fail the build if integration tests failed. -->
+                            <goal>verify</goal>
+
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+
+        </plugins>
+    </build>
 </project>

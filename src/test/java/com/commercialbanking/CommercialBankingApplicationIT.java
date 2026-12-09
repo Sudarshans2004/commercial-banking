@@ -6,7 +6,7 @@ import org.springframework.context.ConfigurableApplicationContext;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class CommercialBankingApplicationTest {
+class CommercialBankingApplicationIT {
 
     @Test
     void startsApplicationContext() {

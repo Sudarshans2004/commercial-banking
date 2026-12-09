@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @DataJpaTest
 @ActiveProfiles("test")
-class CompanyRepositoryTest {
+class CompanyRepositoryIT {
 
     @Autowired
     private CompanyRepository companyRepository;

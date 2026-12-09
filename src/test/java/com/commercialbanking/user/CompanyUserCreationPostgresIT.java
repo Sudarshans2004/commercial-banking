@@ -16,10 +16,7 @@ import com.commercialbanking.user.application.port.CompanyUserCreationReceipts;
 import com.commercialbanking.user.web.CompanyUserListErrors;
 import com.commercialbanking.user.web.CompanyUserMemberController;
 
-import java.sql.Timestamp;
 import java.time.Instant;
-import java.util.Arrays;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -30,7 +27,6 @@ import java.util.function.Supplier;
 import javax.sql.DataSource;
 
 import org.junit.jupiter.api.*;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -103,7 +99,6 @@ import org.springframework.security.oauth2.server.resource.InvalidBearerTokenExc
 import java.util.concurrent.CompletableFuture;
 
 import org.springframework.transaction.TransactionDefinition;
-import com.commercialbanking.common.idempotency.CommandDigests;
 import com.commercialbanking.user.application.ProfilePatch;
 import com.commercialbanking.user.application.ProfileService;
 
@@ -117,12 +112,8 @@ import com.commercialbanking.user.application.ProfileService;
  * Authorization, audit and receipt adapters are test fixtures.
  * They must never be registered in production.
  */
-@EnabledIfEnvironmentVariable(
-        named = "D22_TEST_DB_URL",
-        matches = ".+"
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class CompanyUserCreationPostgresTest {
+class CompanyUserCreationPostgresIT {
 
     // Holds the running Spring application context.
     private ConfigurableApplicationContext context;
@@ -177,7 +168,19 @@ class CompanyUserCreationPostgresTest {
     @BeforeAll
     void start() {
 
+        // Integration tests must fail when their dedicated database
+// configuration is missing.
         String url = System.getenv("D22_TEST_DB_URL");
+
+        assertNotNull(
+                url,
+                "D22_TEST_DB_URL must be configured"
+        );
+
+        assertFalse(
+                url.isBlank(),
+                "D22_TEST_DB_URL must not be blank"
+        );
 
         // Safety check: prevent execution against banking_dev
         // or any database not dedicated to D2.2 testing.
@@ -191,7 +194,21 @@ class CompanyUserCreationPostgresTest {
                 System.getenv("D22_TEST_DB_OWNER");
 
         String password =
-                System.getenv("D22_TEST_DB_OWNER_PASSWORD");
+                System.getenv("TEST_DB_OWNER_PASSWORD");
+        // Validate credentials before initializing database fixtures.
+        assertEquals(
+                "banking_owner",
+                user,
+                "Integration tests require the banking_owner role"
+        );
+
+        assertNotNull(password, "TEST_DB_OWNER_PASSWORD is required");
+        assertFalse(password.isBlank());
+
+        String runtimePassword = System.getenv("TEST_DB_PASSWORD");
+
+        assertNotNull(runtimePassword, "TEST_DB_PASSWORD is required");
+        assertFalse(runtimePassword.isBlank());
 
         // Owner connection for test administration.
         owner = new JdbcTemplate(
@@ -434,8 +451,7 @@ class CompanyUserCreationPostgresTest {
                 // integration database using the runtime role.
                 "--spring.datasource.url=" + url,
                 "--spring.datasource.username=banking_app",
-                "--spring.datasource.password="
-                        + System.getenv("D22_TEST_DB_PASSWORD"),
+                "--spring.datasource.password=" + runtimePassword,
 
                 // Use the dedicated PostgreSQL integration database.
                 "--spring.datasource.driver-class-name=org.postgresql.Driver",

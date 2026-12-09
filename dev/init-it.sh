@@ -29,9 +29,16 @@ GRANT USAGE ON SCHEMA public TO banking_app;
 SQL
 
 
-# Create isolated databases for shared tests and company
-# user listing tests. D2.2 is created by PostgreSQL itself.
-for database in banking_shared_test d21_users_test
+# Provision isolated databases for the combined integration
+# testing environment used by both developers.
+#
+# banking_test        - Bank administration integration tests
+# banking_shared_test - Shared application and repository tests
+# d21_users_test      - Company user listing integration tests
+#
+# d22_users_test is created by the PostgreSQL Docker entrypoint
+# through the POSTGRES_DB configuration.
+for database in banking_test banking_shared_test d21_users_test
 do
     psql -X -v ON_ERROR_STOP=1 \
         --username "$POSTGRES_USER" \

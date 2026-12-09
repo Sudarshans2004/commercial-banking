@@ -8,7 +8,6 @@ import com.commercialbanking.security.session.infrastructure.redis.RedisSessionC
 import com.commercialbanking.security.session.infrastructure.redis.RedisSessionKeyFactory;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration;
@@ -36,12 +35,9 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
 
 import java.util.HashMap;
+import java.util.concurrent.ThreadLocalRandom;
 
-// Execute only when explicitly enabled by the developer.
-@EnabledIfSystemProperty(
-        named = "d22.redis.it",
-        matches = "true"
-)
+
 class RedisCompanyUserSessionActivityIT {
 
     private static final String ISSUER =
@@ -49,6 +45,24 @@ class RedisCompanyUserSessionActivityIT {
 
     private static final String RECOVERY_GATE =
             "banking:session:v1:recovery-gate";
+    /**
+     * Delete the recovery gate only when its generation
+     * still belongs to the current integration test.
+     *
+     * The comparison and deletion execute atomically
+     * inside Redis to avoid deleting another test's gate.
+     */
+    private static final DefaultRedisScript<Long>
+            DELETE_OWN_RECOVERY_GATE_SCRIPT =
+            new DefaultRedisScript<>(
+                    """
+                    if redis.call('GET', KEYS[1]) == ARGV[1] then
+                        return redis.call('DEL', KEYS[1])
+                    end
+                    return 0
+                    """,
+                    Long.class
+            );
 
     // Read authoritative Redis server time rather than
     // depending on the workstation's clock.
@@ -77,99 +91,82 @@ class RedisCompanyUserSessionActivityIT {
     }
 
 
+    /**
+     * Verifies that qualifying company administration activity
+     * extends only the authenticated session's inactivity deadline.
+     *
+     * Each test owns its recovery gate and temporary Redis sessions.
+     */
     @Test
     void recordsActivityOnlyForAuthenticatedSession() {
 
         String password = System.getenv("REDIS_TEST_PASSWORD");
 
-        assertNotNull(password,
-                "REDIS_TEST_PASSWORD must be configured");
+        assertNotNull(
+                password,
+                "REDIS_TEST_PASSWORD must be configured"
+        );
 
         assertFalse(password.isBlank());
 
-        // Reuse the common Redis integration context.
+        // Start the common Redis integration context.
         redisContext(password).run(context -> {
 
             assertNull(context.getStartupFailure());
 
-            // SAFETY CHECK:
-            // Prevent test writes from reaching the
-            // normal development Redis database.
-            var connectionFactory =
-                    context.getBean(
-                            LettuceConnectionFactory.class);
+            var connectionFactory = context.getBean(
+                    LettuceConnectionFactory.class
+            );
 
-            assertEquals(
-                    "127.0.0.1",
-                    connectionFactory.getHostName());
-
-            assertEquals(
-                    6379,
-                    connectionFactory.getPort());
-
-            assertEquals(
-                    1,
-                    connectionFactory.getDatabase());
-
+            // SAFETY: Verify the configured Redis connection
+            // and ensure that development database 0 is not used.
+            assertTestRedisConnection(connectionFactory);
 
             var redis = context.getBean(
-                    StringRedisTemplate.class);
+                    StringRedisTemplate.class
+            );
 
             var store = context.getBean(
-                    BankingSessionStore.class);
+                    BankingSessionStore.class
+            );
 
             var adapter = context.getBean(
-                    RedisCompanyUserSessionActivity.class);
+                    RedisCompanyUserSessionActivity.class
+            );
 
             var keyFactory = context.getBean(
-                    RedisSessionKeyFactory.class);
+                    RedisSessionKeyFactory.class
+            );
 
             var policy = context.getBean(
-                    SessionTimeoutPolicy.class);
+                    SessionTimeoutPolicy.class
+            );
 
-
+            // Track only session keys created by this test.
             List<String> testKeys = new ArrayList<>();
 
+            // Acquire exclusive ownership of a recovery generation.
+            // Never overwrite another test's recovery gate.
+            long generation = createTestRecoveryGate(redis);
+
             try {
-
-                // Initialize the test recovery generation
-                // only if it does not already exist.
-                redis.opsForValue().setIfAbsent(
-                        RECOVERY_GATE,
-                        "1",
-                        Duration.ofMinutes(10)
-                );
-
-                String generationValue =
-                        redis.opsForValue().get(RECOVERY_GATE);
-
-                assertNotNull(generationValue);
-
-                long generation =
-                        Long.parseLong(generationValue);
-
-                assertTrue(generation > 0);
-
 
                 // Both sessions belong to the same
                 // authenticated company administrator.
                 String subject =
                         "d22-test-user-" + UUID.randomUUID();
 
-                SessionIdentity laptop =
-                        new SessionIdentity(
-                                ISSUER,
-                                subject,
-                                UUID.randomUUID().toString()
-                        );
+                SessionIdentity laptop = new SessionIdentity(
+                        ISSUER,
+                        subject,
+                        UUID.randomUUID().toString()
+                );
 
-                SessionIdentity mobile =
-                        new SessionIdentity(
-                                ISSUER,
-                                subject,
-                                UUID.randomUUID().toString()
-                        );
-
+                SessionIdentity mobile = new SessionIdentity(
+                        ISSUER,
+                        subject,
+                        UUID.randomUUID().toString()
+                );
 
                 String laptopKey =
                         keyFactory.sessionKey(laptop);
@@ -177,28 +174,30 @@ class RedisCompanyUserSessionActivityIT {
                 String mobileKey =
                         keyFactory.sessionKey(mobile);
 
+                // Never overwrite existing session records.
                 assertEquals(
                         Boolean.FALSE,
-                        redis.hasKey(laptopKey));
+                        redis.hasKey(laptopKey)
+                );
 
                 assertEquals(
                         Boolean.FALSE,
-                        redis.hasKey(mobileKey));
+                        redis.hasKey(mobileKey)
+                );
 
-                // Track only test-created session keys.
+                // Register these keys for targeted cleanup.
                 testKeys.add(laptopKey);
                 testKeys.add(mobileKey);
 
-
                 // Register sessions one second in the past
-                // so activity must advance the timestamps.
+                // so qualifying activity must advance timestamps.
                 Instant authenticatedAt =
                         Instant.ofEpochMilli(
-                                redisNow(redis) - 1000);
+                                redisNow(redis) - 1000
+                        );
 
                 assertEquals(
-                        BankingSessionStore
-                                .RegistrationResult.CREATED,
+                        BankingSessionStore.RegistrationResult.CREATED,
 
                         store.register(
                                 laptop,
@@ -210,8 +209,7 @@ class RedisCompanyUserSessionActivityIT {
                 );
 
                 assertEquals(
-                        BankingSessionStore
-                                .RegistrationResult.CREATED,
+                        BankingSessionStore.RegistrationResult.CREATED,
 
                         store.register(
                                 mobile,
@@ -222,7 +220,6 @@ class RedisCompanyUserSessionActivityIT {
                         )
                 );
 
-
                 // Capture original session records.
                 Map<Object, Object> laptopBefore =
                         redis.opsForHash().entries(laptopKey);
@@ -230,42 +227,42 @@ class RedisCompanyUserSessionActivityIT {
                 Map<Object, Object> mobileBefore =
                         redis.opsForHash().entries(mobileKey);
 
-
                 // Simulate authentication from the laptop.
                 authenticate(laptop);
 
-
-                // Execute the actual production adapter.
+                // Execute the actual production activity adapter.
                 adapter.recordCreationActivity();
 
-
-                // Retrieve updated Redis session records.
+                // Retrieve updated session records.
                 Map<Object, Object> laptopAfter =
                         redis.opsForHash().entries(laptopKey);
 
                 Map<Object, Object> mobileAfter =
                         redis.opsForHash().entries(mobileKey);
 
-
                 // Last activity must advance.
                 assertTrue(
-                        field(laptopAfter,
-                                "last_activity_at_ms")
-
-                                > field(laptopBefore,
-                                "last_activity_at_ms")
+                        field(
+                                laptopAfter,
+                                "last_activity_at_ms"
+                        )
+                                > field(
+                                laptopBefore,
+                                "last_activity_at_ms"
+                        )
                 );
-
 
                 // The inactivity deadline must extend.
                 assertTrue(
-                        field(laptopAfter,
-                                "idle_expires_at_ms")
-
-                                > field(laptopBefore,
-                                "idle_expires_at_ms")
+                        field(
+                                laptopAfter,
+                                "idle_expires_at_ms"
+                        )
+                                > field(
+                                laptopBefore,
+                                "idle_expires_at_ms"
+                        )
                 );
-
 
                 // Original authentication time must not change.
                 assertEquals(
@@ -273,55 +270,50 @@ class RedisCompanyUserSessionActivityIT {
                         laptopAfter.get("started_at_ms")
                 );
 
-
                 // Absolute session lifetime must not change.
                 assertEquals(
-                        laptopBefore.get(
-                                "absolute_expires_at_ms"),
-
-                        laptopAfter.get(
-                                "absolute_expires_at_ms")
+                        laptopBefore.get("absolute_expires_at_ms"),
+                        laptopAfter.get("absolute_expires_at_ms")
                 );
-
 
                 // Terminal retention deadline must not change.
                 assertEquals(
-                        laptopBefore.get(
-                                "retention_expires_at_ms"),
-
-                        laptopAfter.get(
-                                "retention_expires_at_ms")
+                        laptopBefore.get("retention_expires_at_ms"),
+                        laptopAfter.get("retention_expires_at_ms")
                 );
 
-
-                // Verify the idle deadline according
-                // to the existing shared timeout policy.
+                // Calculate the expected idle deadline according
+                // to the existing shared session timeout policy.
                 long expectedIdleDeadline = Math.min(
 
-                        field(laptopAfter,
-                                "last_activity_at_ms")
-                                + policy.idleTimeout().toMillis(),
+                        field(
+                                laptopAfter,
+                                "last_activity_at_ms"
+                        ) + policy.idleTimeout().toMillis(),
 
-                        field(laptopAfter,
-                                "absolute_expires_at_ms")
+                        field(
+                                laptopAfter,
+                                "absolute_expires_at_ms"
+                        )
                 );
 
                 assertEquals(
                         expectedIdleDeadline,
 
-                        field(laptopAfter,
-                                "idle_expires_at_ms")
+                        field(
+                                laptopAfter,
+                                "idle_expires_at_ms"
+                        )
                 );
 
-
+                // Qualifying activity must preserve ACTIVE status.
                 assertEquals(
                         "ACTIVE",
                         laptopAfter.get("status")
                 );
 
-
-                // Laptop activity must not extend
-                // the administrator's mobile session.
+                // Laptop activity must not extend or modify
+                // the administrator's separate mobile session.
                 assertEquals(
                         mobileBefore,
                         mobileAfter
@@ -329,13 +321,25 @@ class RedisCompanyUserSessionActivityIT {
 
             } finally {
 
-                // Prevent authentication leaking
-                // into subsequent tests.
+                // Prevent authentication from leaking
+                // into subsequent integration tests.
                 SecurityContextHolder.clearContext();
 
-                // Delete only our test-created sessions.
-                if (!testKeys.isEmpty()) {
-                    redis.delete(testKeys);
+                try {
+
+                    // Delete only session keys created by this test.
+                    if (!testKeys.isEmpty()) {
+                        redis.delete(testKeys);
+                    }
+
+                } finally {
+
+                    // Always attempt recovery-gate cleanup,
+                    // even when session cleanup fails.
+                    cleanupTestRecoveryGate(
+                            redis,
+                            generation
+                    );
                 }
             }
         });
@@ -343,6 +347,9 @@ class RedisCompanyUserSessionActivityIT {
     /**
      * Verifies that company administration activity respects
      * the complete lifecycle of a Redis banking session.
+     *
+     * Each parameterized execution creates and cleans up
+     * its own recovery generation and temporary session.
      */
     @ParameterizedTest
     @EnumSource(SessionScenario.class)
@@ -351,43 +358,46 @@ class RedisCompanyUserSessionActivityIT {
 
         String password = System.getenv("REDIS_TEST_PASSWORD");
 
-        assertNotNull(password);
+        assertNotNull(
+                password,
+                "REDIS_TEST_PASSWORD must be configured"
+        );
+
         assertFalse(password.isBlank());
 
-        // Reuse our previously verified Redis context.
+        // Start the common Redis integration context.
         redisContext(password).run(context -> {
 
             assertNull(context.getStartupFailure());
 
             var connectionFactory = context.getBean(
-                    LettuceConnectionFactory.class);
+                    LettuceConnectionFactory.class
+            );
 
-            // Safety: never modify development Redis database 0.
-            assertEquals(
-                    "127.0.0.1",
-                    connectionFactory.getHostName());
-
-            assertEquals(6379, connectionFactory.getPort());
-            assertEquals(1, connectionFactory.getDatabase());
-
+            // SAFETY: Never modify development Redis database 0.
+            assertTestRedisConnection(connectionFactory);
 
             var redis = context.getBean(
-                    StringRedisTemplate.class);
+                    StringRedisTemplate.class
+            );
 
             var store = context.getBean(
-                    BankingSessionStore.class);
+                    BankingSessionStore.class
+            );
 
             var adapter = context.getBean(
-                    RedisCompanyUserSessionActivity.class);
+                    RedisCompanyUserSessionActivity.class
+            );
 
             var keyFactory = context.getBean(
-                    RedisSessionKeyFactory.class);
+                    RedisSessionKeyFactory.class
+            );
 
             var policy = context.getBean(
-                    SessionTimeoutPolicy.class);
+                    SessionTimeoutPolicy.class
+            );
 
-
-            // Generate an independent identity for each test.
+            // Generate an independent identity for each scenario.
             SessionIdentity identity = new SessionIdentity(
                     ISSUER,
                     "d22-test-user-" + UUID.randomUUID(),
@@ -403,32 +413,20 @@ class RedisCompanyUserSessionActivityIT {
                     redis.hasKey(sessionKey)
             );
 
+            // Every parameterized execution owns its recovery gate.
+            long generation = createTestRecoveryGate(redis);
+
             try {
-
-                // Preserve any existing recovery generation.
-                redis.opsForValue().setIfAbsent(
-                        RECOVERY_GATE,
-                        "1",
-                        Duration.ofMinutes(10)
-                );
-
-                String generationValue =
-                        redis.opsForValue().get(RECOVERY_GATE);
-
-                assertNotNull(generationValue);
-
-                long generation =
-                        Long.parseLong(generationValue);
-
-                assertTrue(generation > 0);
-
 
                 // Establish a test-only authenticated identity.
                 authenticate(identity);
 
+                // ==============================================
+                // SCENARIO 1: MISSING SESSION
+                // ==============================================
 
-                // SCENARIO 1:
-                // Activity must never create a missing session.
+                // Qualifying activity must never create
+                // a session that does not exist.
                 if (scenario == SessionScenario.MISSING) {
 
                     assertThrows(
@@ -449,22 +447,20 @@ class RedisCompanyUserSessionActivityIT {
                     return;
                 }
 
-
                 // Register an actual Redis banking session.
                 assertEquals(
-                        BankingSessionStore
-                                .RegistrationResult.CREATED,
+                        BankingSessionStore.RegistrationResult.CREATED,
 
                         store.register(
                                 identity,
                                 policy,
                                 Instant.ofEpochMilli(
-                                        redisNow(redis) - 1000),
+                                        redisNow(redis) - 1000
+                                ),
                                 UUID.randomUUID().toString(),
                                 generation
                         )
                 );
-
 
                 long now = redisNow(redis);
 
@@ -473,7 +469,6 @@ class RedisCompanyUserSessionActivityIT {
 
                 long absoluteTimeout =
                         policy.absoluteTimeout().toMillis();
-
 
                 // Prepare the required lifecycle condition.
                 switch (scenario) {
@@ -518,7 +513,7 @@ class RedisCompanyUserSessionActivityIT {
 
                     case ABSOLUTE_EXPIRED -> {
 
-                        // The session exceeded its maximum lifetime.
+                        // Session exceeded its maximum lifetime.
                         long startedAt =
                                 now - absoluteTimeout - 1000;
 
@@ -533,11 +528,10 @@ class RedisCompanyUserSessionActivityIT {
 
                     case REVOKED -> {
 
-                        // Execute the actual production revocation
-                        // operation rather than editing the status.
+                        // Execute actual production revocation
+                        // instead of manually changing the status.
                         assertEquals(
-                                BankingSessionStore
-                                        .RevocationResult.REVOKED,
+                                BankingSessionStore.RevocationResult.REVOKED,
 
                                 store.revoke(identity)
                         );
@@ -548,14 +542,16 @@ class RedisCompanyUserSessionActivityIT {
                     );
                 }
 
-
-                // Capture the original session record.
+                // Capture the original session state.
                 Map<Object, Object> before =
                         redis.opsForHash().entries(sessionKey);
 
+                // ==============================================
+                // SCENARIO 2: ABSOLUTE DEADLINE CAP
+                // ==============================================
 
-                // SCENARIO 2:
-                // Activity must respect the absolute deadline.
+                // Qualifying activity must never extend
+                // the session beyond its absolute deadline.
                 if (scenario ==
                         SessionScenario.ABSOLUTE_DEADLINE_CAP) {
 
@@ -569,21 +565,32 @@ class RedisCompanyUserSessionActivityIT {
                     // Qualifying activity must advance time.
                     assertTrue(
                             field(after, "last_activity_at_ms")
-                                    > field(before,
-                                    "last_activity_at_ms")
+                                    > field(
+                                    before,
+                                    "last_activity_at_ms"
+                            )
                     );
 
                     // The inactivity deadline should extend.
                     assertTrue(
                             field(after, "idle_expires_at_ms")
-                                    > field(before,
-                                    "idle_expires_at_ms")
+                                    > field(
+                                    before,
+                                    "idle_expires_at_ms"
+                            )
                     );
 
                     // Never extend beyond absolute expiration.
                     assertEquals(
-                            field(before, "absolute_expires_at_ms"),
-                            field(after, "idle_expires_at_ms")
+                            field(
+                                    before,
+                                    "absolute_expires_at_ms"
+                            ),
+
+                            field(
+                                    after,
+                                    "idle_expires_at_ms"
+                            )
                     );
 
                     // Only the two activity timestamps may change.
@@ -602,6 +609,7 @@ class RedisCompanyUserSessionActivityIT {
 
                     assertEquals(expected, after);
 
+                    // The session must remain ACTIVE.
                     assertEquals(
                             BankingSessionStore.AccessResult.ACTIVE,
                             store.validate(identity)
@@ -610,9 +618,12 @@ class RedisCompanyUserSessionActivityIT {
                     return;
                 }
 
+                // ==============================================
+                // SCENARIOS 3, 4 AND 5:
+                // IDLE_EXPIRED, ABSOLUTE_EXPIRED AND REVOKED
+                // ==============================================
 
-                // SCENARIOS 3, 4 and 5:
-                // Expired and revoked sessions reject activity.
+                // Expired and revoked sessions must reject activity.
                 assertThrows(
                         InvalidBearerTokenException.class,
                         adapter::recordCreationActivity
@@ -621,25 +632,26 @@ class RedisCompanyUserSessionActivityIT {
                 Map<Object, Object> after =
                         redis.opsForHash().entries(sessionKey);
 
-
                 // Only lifecycle status may change.
                 // All timestamps and other fields must remain intact.
                 Map<Object, Object> expected =
                         new HashMap<>(before);
 
-                expected.put("status", scenario.name());
+                expected.put(
+                        "status",
+                        scenario.name()
+                );
 
                 assertEquals(expected, after);
-
 
                 // Verify the exact terminal session state.
                 assertEquals(
                         BankingSessionStore.AccessResult.valueOf(
-                                scenario.name()),
+                                scenario.name()
+                        ),
 
                         store.validate(identity)
                 );
-
 
                 // Repeated requests must never reactivate
                 // an expired or revoked session.
@@ -658,10 +670,132 @@ class RedisCompanyUserSessionActivityIT {
                 // Clear authentication after each test execution.
                 SecurityContextHolder.clearContext();
 
-                // Delete only our randomly generated session.
-                redis.delete(sessionKey);
+                try {
+
+                    // Delete only this test's randomly
+                    // generated session record.
+                    redis.delete(sessionKey);
+
+                } finally {
+
+                    // Always attempt to remove the recovery gate
+                    // owned by this parameterized execution.
+                    cleanupTestRecoveryGate(
+                            redis,
+                            generation
+                    );
+                }
             }
         });
+    }
+    /**
+     * Creates an isolated recovery generation for this test.
+     *
+     * SET NX prevents overwriting an existing recovery gate.
+     * A TTL provides fallback cleanup if the JVM terminates
+     * before the test reaches its finally block.
+     */
+    private long createTestRecoveryGate(
+            StringRedisTemplate redis) {
+
+        // Generate a positive recovery generation.
+        // Production Lua scripts compare generations as strings,
+        // preserving the precision of Java long values.
+        long generation = ThreadLocalRandom.current()
+                .nextLong(1, Long.MAX_VALUE);
+
+        // Create the recovery gate only when it does not exist.
+        Boolean created = redis.opsForValue().setIfAbsent(
+                RECOVERY_GATE,
+                Long.toString(generation),
+                Duration.ofMinutes(10)
+        );
+
+        // Fail rather than interfere with another test's gate.
+        assertEquals(
+                Boolean.TRUE,
+                created,
+
+                "Recovery gate already exists. "
+                        + "Integration tests require exclusive gate ownership."
+        );
+
+        return generation;
+    }
+
+
+    /**
+     * Atomically removes only the recovery gate owned
+     * by the current integration test.
+     */
+    private void cleanupTestRecoveryGate(
+            StringRedisTemplate redis,
+            long generation) {
+
+        // Compare and delete inside one atomic Redis operation.
+        Long deleted = redis.execute(
+                DELETE_OWN_RECOVERY_GATE_SCRIPT,
+                List.of(RECOVERY_GATE),
+                Long.toString(generation)
+        );
+
+        // Verify that the test successfully released its gate.
+        assertEquals(
+                1L,
+                deleted,
+                "Test recovery gate was not successfully cleaned up"
+        );
+    }
+    /**
+     * Resolve the common Redis integration host.
+     * Both developers use the same environment variable.
+     */
+    private String testRedisHost() {
+
+        return System.getenv().getOrDefault(
+                "REDIS_TEST_HOST",
+                "127.0.0.1"
+        );
+    }
+
+    /**
+     * Resolve the common Redis integration port.
+     * CI can override the default local Redis port.
+     */
+    private int testRedisPort() {
+
+        return Integer.parseInt(
+                System.getenv().getOrDefault(
+                        "REDIS_TEST_PORT",
+                        "6379"
+                )
+        );
+    }
+
+    /**
+     * Verify the configured connection before writing test data.
+     *
+     * Database 1 is mandatory because database 0 contains
+     * development banking sessions.
+     */
+    private void assertTestRedisConnection(
+            LettuceConnectionFactory connectionFactory) {
+
+        assertEquals(
+                testRedisHost(),
+                connectionFactory.getHostName()
+        );
+
+        assertEquals(
+                testRedisPort(),
+                connectionFactory.getPort()
+        );
+
+        assertEquals(
+                1,
+                connectionFactory.getDatabase(),
+                "Integration tests must use Redis database 1"
+        );
     }
     /**
      * Starts an isolated Spring context using the existing
@@ -687,8 +821,9 @@ class RedisCompanyUserSessionActivityIT {
                         "app.identity.events.enabled=true",
                         "app.identity.company.issuer-uri=" + ISSUER,
 
-                        "spring.data.redis.host=127.0.0.1",
-                        "spring.data.redis.port=6379",
+                        // Use the common Redis integration connection settings.
+                        "spring.data.redis.host=" + testRedisHost(),
+                        "spring.data.redis.port=" + testRedisPort(),
                         "spring.data.redis.password=" + password,
                         "spring.data.redis.database=1",
 

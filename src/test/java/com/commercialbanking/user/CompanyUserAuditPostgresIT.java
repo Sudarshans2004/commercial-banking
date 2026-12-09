@@ -11,7 +11,6 @@ import com.commercialbanking.user.application.port.CompanyUserCreationAuthority.
 import com.commercialbanking.user.persistence.CompanyUserCreator;
 
 import org.junit.jupiter.api.*;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -41,12 +40,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * No mocked audit adapter, audit writer or audit
  * repository is registered in this test.
  */
-@EnabledIfEnvironmentVariable(
-        named = "D22_TEST_DB_URL",
-        matches = ".+"
-)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class CompanyUserAuditPostgresTest {
+class CompanyUserAuditPostgresIT {
 
     private ConfigurableApplicationContext context;
 
@@ -86,7 +81,18 @@ class CompanyUserAuditPostgresTest {
     @BeforeAll
     void start() {
 
+        // Missing integration configuration must fail the test suite.
         String url = System.getenv("D22_TEST_DB_URL");
+
+        assertNotNull(
+                url,
+                "D22_TEST_DB_URL must be configured"
+        );
+
+        assertFalse(
+                url.isBlank(),
+                "D22_TEST_DB_URL must not be blank"
+        );
 
         // Protect development and production databases.
         assertTrue(
@@ -100,16 +106,24 @@ class CompanyUserAuditPostgresTest {
         String ownerUser =
                 System.getenv("D22_TEST_DB_OWNER");
 
+        // Owner credentials are used for fixture administration
+        // and Flyway schema migrations.
         String ownerPassword =
-                System.getenv("D22_TEST_DB_OWNER_PASSWORD");
+                System.getenv("TEST_DB_OWNER_PASSWORD");
 
+
+        // Runtime credentials are used by the application
+        // through the restricted banking_app database role.
         String runtimePassword =
-                System.getenv("D22_TEST_DB_PASSWORD");
-
+                System.getenv("TEST_DB_PASSWORD");
         assertEquals("banking_owner", ownerUser);
 
-        assertNotNull(ownerPassword);
-        assertNotNull(runtimePassword);
+        // Validate both credentials before creating database connections.
+        assertNotNull(ownerPassword, "TEST_DB_OWNER_PASSWORD is required");
+        assertFalse(ownerPassword.isBlank());
+
+        assertNotNull(runtimePassword, "TEST_DB_PASSWORD is required");
+        assertFalse(runtimePassword.isBlank());
 
         owner = new JdbcTemplate(
                 new DriverManagerDataSource(
