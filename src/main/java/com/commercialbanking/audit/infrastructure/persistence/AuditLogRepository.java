@@ -2,14 +2,19 @@ package com.commercialbanking.audit.infrastructure.persistence;
 
 import com.commercialbanking.audit.api.AccountTypeCreatedAudit;
 import com.commercialbanking.audit.api.AccountTypeMaintainedAudit;
+import com.commercialbanking.audit.api.BankAccountDeniedAudit;
+import com.commercialbanking.audit.api.BankAccountMaintainedAudit;
+import com.commercialbanking.audit.api.CompanyAccountLinkCreatedAudit;
+import com.commercialbanking.audit.api.CompanyAccountLinkDeniedAudit;
+import com.commercialbanking.audit.api.CompanyAccountLinkEndedAudit;
+import com.commercialbanking.audit.api.CompanyUserCreatedAudit;
+import com.commercialbanking.audit.api.ProfileAudit;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
 
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.UUID;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.stereotype.Repository;
-import com.commercialbanking.audit.api.CompanyUserCreatedAudit;
-import com.commercialbanking.audit.api.ProfileAudit;
 
 /**
  * Append-only persistence repository for audit evidence.
@@ -215,6 +220,486 @@ public class AuditLogRepository {
         }
     }
     /**
+     * Inserts immutable audit evidence for maintenance of
+     * an existing source bank account.
+     *
+     * Supports:
+     * - Account metadata correction.
+     * - Account suspension.
+     * - Account restoration.
+     * - Account closure.
+     *
+     * Only explicitly permitted account attributes are
+     * included in the before-state and after-state JSON.
+     *
+     * Restricted source references, customer ownership
+     * references and authentication information are excluded.
+     *
+     * Database exceptions must propagate to the enclosing
+     * business transaction to prevent unaudited mutations.
+     *
+     * Related requirements:
+     * FR-025, FR-028, FR-038 and BR-038.
+     *
+     * @param auditId generated audit record identifier
+     * @param event validated account maintenance event
+     */
+    public void insertBankAccountMaintained(
+            UUID auditId,
+            BankAccountMaintainedAudit event
+    ) {
+
+        int insertedRows = jdbcTemplate.update(
+                """
+                INSERT INTO public.audit_log (
+                    id,
+                    bank_id,
+                    company_id,
+                    actor_ref,
+                    event_at,
+                    action,
+                    target_type,
+                    target_ref,
+                    outcome,
+                    reason,
+                    correlation_id,
+                    hold_ref,
+                    before_state,
+                    after_state
+                )
+                VALUES (
+                    ?,
+                    ?,
+                    NULL,
+                    ?,
+                    ?,
+                    ?,
+                    'BANK_ACCOUNT',
+                    ?,
+                    'SUCCESS',
+                    ?,
+                    ?,
+                    NULL,
+                    jsonb_build_object(
+                        'title', CAST(? AS text),
+                        'purpose', CAST(? AS text),
+                        'status', CAST(? AS text),
+                        'version', CAST(? AS bigint),
+                        'epoch', CAST(? AS bigint)
+                    ),
+                    jsonb_build_object(
+                        'title', CAST(? AS text),
+                        'purpose', CAST(? AS text),
+                        'status', CAST(? AS text),
+                        'version', CAST(? AS bigint),
+                        'epoch', CAST(? AS bigint)
+                    )
+                )
+                """,
+
+                // Audit event identity and authenticated bank scope.
+                auditId,
+                event.bankId(),
+                event.actorRef(),
+
+                // Persist the event timestamp using UTC.
+                OffsetDateTime.ofInstant(
+                        event.eventAt(),
+                        ZoneOffset.UTC
+                ),
+
+                // Derive the audit action from the actual
+                // validated before/after state transition.
+                event.action(),
+
+                // Use the internal account UUID rather than
+                // exposing a raw source-system account reference.
+                event.accountId().toString(),
+
+                event.reason(),
+                event.correlationId(),
+
+                // Previous persisted account state.
+                event.before().title(),
+                event.before().purpose(),
+                event.before().status(),
+                event.before().version(),
+                event.before().epoch(),
+
+                // Resulting persisted account state.
+                event.after().title(),
+                event.after().purpose(),
+                event.after().status(),
+                event.after().version(),
+                event.after().epoch()
+        );
+
+        /*
+         * Every successful account maintenance operation must
+         * produce exactly one audit record.
+         *
+         * If persistence does not insert exactly one row,
+         * propagate the failure and prevent transaction commit.
+         */
+        if (insertedRows != 1) {
+
+            throw new IllegalStateException(
+                    "Bank account maintenance audit insertion failed"
+            );
+        }
+    }
+    /**
+     * Appends sanitized source account denial evidence.
+     *
+     * The bank scope and actor must already have been
+     * established through trusted server-side identity
+     * resolution.
+     *
+     * No target reference or before/after snapshots
+     * are recorded because access to the target
+     * resource was not established.
+     *
+     * Related requirements:
+     * FR-036, FR-038, BR-038 and NFR-009.
+     *
+     * @param auditId internally generated audit identity
+     * @param event validated denial event
+     */
+    public void insertBankAccountDenied(
+
+            UUID auditId,
+
+            BankAccountDeniedAudit event
+
+    ) {
+
+        int insertedRows = jdbcTemplate.update(
+                """
+                INSERT INTO public.audit_log (
+                    id,
+                    bank_id,
+                    company_id,
+                    actor_ref,
+                    event_at,
+                    action,
+                    target_type,
+                    target_ref,
+                    outcome,
+                    reason,
+                    correlation_id,
+                    hold_ref,
+                    before_state,
+                    after_state
+                )
+                VALUES (
+                    ?,
+                    ?,
+                    NULL,
+                    ?,
+                    ?,
+                    'BANK_ACCOUNT.MAINTAIN',
+                    'BANK_ACCOUNT',
+                    NULL,
+                    'DENIED',
+                    ?,
+                    ?,
+                    NULL,
+                    NULL,
+                    NULL
+                )
+                """,
+
+                auditId,
+
+                event.bankId(),
+
+                event.actorRef(),
+
+                OffsetDateTime.ofInstant(
+                        event.eventAt(),
+                        ZoneOffset.UTC
+                ),
+
+                // Persist only a controlled reason code,
+                // never a raw exception or request message.
+                event.reason().name(),
+
+                event.correlationId()
+        );
+
+        // An audit insertion must affect exactly one row.
+        if (insertedRows != 1) {
+
+            throw new IllegalStateException(
+                    "Bank account denial audit insertion failed"
+            );
+        }
+    }
+
+    /**
+     * Inserts immutable audit evidence for successful creation
+     * of a company's digital account association.
+     *
+     * Unlike bank-owned product and inventory operations,
+     * account linking has both bank and company scope.
+     *
+     * The target reference identifies the digital link,
+     * not the underlying source account.
+     *
+     * Only explicitly permitted fields are included in
+     * the after-state JSONB snapshot.
+     *
+     * The caller must provide an existing business transaction.
+     *
+     * Related requirements:
+     * FR-005, FR-036, FR-038, FR-041 and BR-038.
+     *
+     * @param auditId internally generated audit identity
+     * @param event validated immutable creation evidence
+     */
+    public void insertCompanyAccountLinkCreated(
+
+            UUID auditId,
+
+            CompanyAccountLinkCreatedAudit event
+
+    ) {
+
+        int insertedRows = jdbcTemplate.update(
+                """
+                INSERT INTO public.audit_log (
+                    id,
+                    bank_id,
+                    company_id,
+                    actor_ref,
+                    event_at,
+                    action,
+                    target_type,
+                    target_ref,
+                    outcome,
+                    reason,
+                    correlation_id,
+                    hold_ref,
+                    before_state,
+                    after_state
+                )
+                VALUES (
+                    ?,
+                    ?,
+                    ?,
+                    ?,
+                    ?,
+                    ?,
+                    ?,
+                    ?,
+                    'SUCCESS',
+                    ?,
+                    ?,
+                    NULL,
+                    NULL,
+                    jsonb_build_object(
+                        'accountId', CAST(? AS text),
+                        'status', CAST(? AS text),
+                        'version', CAST(? AS bigint)
+                    )
+                )
+                """,
+
+                // Internally generated audit identity.
+                auditId,
+
+                // Trusted tenant scope.
+                event.bankId(),
+                event.companyId(),
+
+                // Authenticated administrator reference.
+                event.actorRef(),
+
+                // Persist a consistent UTC timestamp.
+                OffsetDateTime.ofInstant(
+                        event.eventAt(),
+                        ZoneOffset.UTC
+                ),
+
+                // Controlled action and resource classification.
+                event.action(),
+                event.targetType(),
+
+                // The new digital association is the audit target.
+                event.linkId().toString(),
+
+                // Business justification and request traceability.
+                event.reason(),
+                event.correlationId(),
+
+                // Allowlisted creation snapshot.
+                event.accountId().toString(),
+                event.status(),
+                event.version()
+        );
+
+        /*
+         * Exactly one audit record must be inserted.
+         *
+         * Any unexpected result must prevent the business
+         * transaction from committing.
+         */
+        if (insertedRows != 1) {
+
+            throw new IllegalStateException(
+                    "Company account link creation audit insertion failed"
+            );
+        }
+    }
+    /**
+     * Persists successful digital account link withdrawal evidence.
+     *
+     * Both snapshots identify the same source account and link.
+     * Withdrawal changes only the digital association, not the
+     * source account's lifecycle or legal ownership.
+     *
+     * FR-026, FR-036, FR-038 and AT-038.
+     */
+    public void insertCompanyAccountLinkEnded(
+            UUID auditId,
+            CompanyAccountLinkEndedAudit event
+    ) {
+
+        int insertedRows = jdbcTemplate.update(
+                """
+                INSERT INTO public.audit_log (
+                    id,
+                    bank_id,
+                    company_id,
+                    actor_ref,
+                    event_at,
+                    action,
+                    target_type,
+                    target_ref,
+                    outcome,
+                    reason,
+                    correlation_id,
+                    hold_ref,
+                    before_state,
+                    after_state
+                )
+                VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?,
+                    'SUCCESS',
+                    ?, ?,
+                    NULL,
+                    jsonb_build_object(
+                        'accountId', CAST(? AS text),
+                        'status', CAST(? AS text),
+                        'version', CAST(? AS bigint),
+                        'endedAt', CAST(NULL AS text)
+                    ),
+                    jsonb_build_object(
+                        'accountId', CAST(? AS text),
+                        'status', CAST(? AS text),
+                        'version', CAST(? AS bigint),
+                        'endedAt', CAST(? AS text)
+                    )
+                )
+                """,
+
+                // Trusted audit identity and tenant scope.
+                auditId,
+                event.bankId(),
+                event.companyId(),
+                event.actorRef(),
+
+                // Persist the withdrawal timestamp in UTC.
+                OffsetDateTime.ofInstant(
+                        event.eventAt(),
+                        ZoneOffset.UTC
+                ),
+
+                event.action(),
+                event.targetType(),
+                event.linkId().toString(),
+                event.reason(),
+                event.correlationId(),
+
+                // Previous digital association state.
+                event.accountId().toString(),
+                event.beforeStatus(),
+                event.beforeVersion(),
+
+                // Resulting digital association state.
+                event.accountId().toString(),
+                event.afterStatus(),
+                event.afterVersion(),
+                event.eventAt().toString()
+        );
+
+        // An unexpected audit insertion result must prevent commit.
+        if (insertedRows != 1) {
+
+            throw new IllegalStateException(
+                    "Company account link withdrawal audit insertion failed"
+            );
+        }
+    }
+    /**
+     * Persists redacted denial evidence.
+     *
+     * Company and target references remain null because
+     * the requested resource may belong to another tenant.
+     */
+    public void insertCompanyAccountLinkDenied(
+            UUID auditId,
+            CompanyAccountLinkDeniedAudit event
+    ) {
+
+        int insertedRows = jdbcTemplate.update(
+                """
+                INSERT INTO public.audit_log (
+                    id,
+                    bank_id,
+                    company_id,
+                    actor_ref,
+                    event_at,
+                    action,
+                    target_type,
+                    target_ref,
+                    outcome,
+                    reason,
+                    correlation_id,
+                    hold_ref,
+                    before_state,
+                    after_state
+                )
+                VALUES (
+                    ?, ?, NULL, ?, ?, ?, ?, NULL,
+                    'DENIED', ?, ?, NULL, NULL, NULL
+                )
+                """,
+
+                auditId,
+                event.bankId(),
+                event.actorRef(),
+
+                OffsetDateTime.ofInstant(
+                        event.eventAt(),
+                        ZoneOffset.UTC
+                ),
+
+                event.action(),
+                event.targetType(),
+                event.reason().name(),
+                event.correlationId()
+        );
+
+        if (insertedRows != 1) {
+
+            throw new IllegalStateException(
+                    "Company account link denial audit insertion failed"
+            );
+        }
+    }
+
+    /**
      * Inserts append-only audit evidence for successful
      * company member creation.
      *
@@ -396,6 +881,4 @@ public class AuditLogRepository {
             );
         }
     }
-
-
 }
