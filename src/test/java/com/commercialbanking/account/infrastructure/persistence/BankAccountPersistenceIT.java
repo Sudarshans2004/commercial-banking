@@ -45,10 +45,10 @@ import static org.junit.jupiter.api.Assertions.*;
         properties = {
                 "spring.datasource.url=jdbc:postgresql://127.0.0.1:5434/banking_test",
                 "spring.datasource.username=banking_app",
-                "spring.datasource.password=${IT_DB_PASSWORD}",
+                "spring.datasource.password=${TEST_DB_PASSWORD}",
                 "spring.flyway.url=jdbc:postgresql://127.0.0.1:5434/banking_test",
                 "spring.flyway.user=banking_owner",
-                "spring.flyway.password=${IT_DB_OWNER_PASSWORD}",
+                "spring.flyway.password=${TEST_DB_OWNER_PASSWORD}",
                 "spring.jpa.hibernate.ddl-auto=validate",
                 "spring.flyway.clean-disabled=true",
                 "spring.sql.init.mode=never"
@@ -87,17 +87,21 @@ class BankAccountPersistenceIT {
         // Verify the actual runtime principal before any fixture writes.
         verifyConnection(runtime, "banking_app");
 
-        // Source inventory cannot be inserted by the normal runtime role.
-        // Use the existing local integration owner credential, never a literal.
+// Source inventory cannot be inserted by the normal runtime role.
+// Use the common UIT migration-owner credential for synthetic fixtures.
+// Actual repository operations continue using banking_app.
         var ownerDataSource = new DriverManagerDataSource();
         ownerDataSource.setUrl(TEST_URL);
         ownerDataSource.setUsername("banking_owner");
-        ownerDataSource.setPassword(environment.getRequiredProperty("IT_DB_OWNER_PASSWORD"));
+        ownerDataSource.setPassword(
+                environment.getRequiredProperty("TEST_DB_OWNER_PASSWORD"));
+
         owner = new JdbcTemplate(ownerDataSource);
+
         ownerTransaction = new TransactionTemplate(
                 new DataSourceTransactionManager(ownerDataSource));
-        verifyConnection(owner, "banking_owner");
 
+        verifyConnection(owner, "banking_owner");
         bankId = UUID.randomUUID();
         foreignBankId = UUID.randomUUID();
         companyId = UUID.randomUUID();
