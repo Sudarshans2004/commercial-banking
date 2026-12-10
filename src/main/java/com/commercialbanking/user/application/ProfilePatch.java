@@ -45,10 +45,7 @@ public record ProfilePatch(
     private static final String PHONE_PATTERN =
             "[+][1-9][0-9]{1,14}";
 
-    // Only a strong, resource-specific ETag is accepted.
-    private static final String ETAG_PATTERN =
-            "\"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}"
-                    + "[0-9a-f]{12}-v[1-9][0-9]{0,18}\"";
+
 
     /**
      * Parses and validates the partial profile update request.
@@ -166,9 +163,8 @@ public record ProfilePatch(
             );
         }
 
-        // Reject wildcard, weak, multiple and malformed ETags.
         if (tags.size() != 1
-                || !tags.getFirst().matches(ETAG_PATTERN)) {
+                || !MemberVersionTag.isStrong(tags.getFirst())) {
 
             throw malformed();
         }
@@ -183,7 +179,8 @@ public record ProfilePatch(
      * Generates a strong ETag bound to a particular user and version.
      */
     public static String tag(UUID id, long version) {
-        return "\"" + id + "-v" + version + "\"";
+
+        return MemberVersionTag.format(id, version);
     }
 
     static MemberCommandException malformed() {

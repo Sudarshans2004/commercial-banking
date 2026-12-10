@@ -44,7 +44,9 @@ import org.slf4j.LoggerFactory;
 @RestControllerAdvice(assignableTypes = {
         CompanyUserListController.class,
         CompanyUserMemberController.class,
-        ProfileController.class
+        ProfileController.class,
+        InvitationController.class
+
 })
 public class CompanyUserListErrors {
     private static final Logger log =

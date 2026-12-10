@@ -8,7 +8,9 @@ import com.commercialbanking.audit.api.CompanyAccountLinkCreatedAudit;
 import com.commercialbanking.audit.api.CompanyAccountLinkDeniedAudit;
 import com.commercialbanking.audit.api.CompanyAccountLinkEndedAudit;
 import com.commercialbanking.audit.api.CompanyUserCreatedAudit;
+import com.commercialbanking.audit.api.InvitationAudit;
 import com.commercialbanking.audit.api.ProfileAudit;
+
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -87,15 +89,15 @@ public class AuditLogRepository {
     /**
      * Inserts an immutable success audit record for
      * account product creation.
-     *
+     * <p>
      * The before-state and company scope are absent because
      * this operation creates a new bank-owned catalog record.
-     *
+     * <p>
      * Database exceptions are deliberately allowed to
      * propagate to the enclosing business transaction.
      *
      * @param auditId generated audit event identifier
-     * @param event validated account product creation event
+     * @param event   validated account product creation event
      */
     public void insertProductCreated(
             UUID auditId,
@@ -127,15 +129,16 @@ public class AuditLogRepository {
             );
         }
     }
+
     /**
      * Inserts append-only audit evidence for product
      * metadata maintenance or retirement.
-     *
+     * <p>
      * Both JSONB snapshots are constructed from allowlisted
      * fields using parameterized SQL.
      *
      * @param auditId generated audit event identity
-     * @param event validated immutable maintenance event
+     * @param event   validated immutable maintenance event
      */
     public void insertProductMaintained(
             UUID auditId,
@@ -144,47 +147,47 @@ public class AuditLogRepository {
 
         int insertedRows = jdbcTemplate.update(
                 """
-                INSERT INTO public.audit_log (
-                    id,
-                    bank_id,
-                    company_id,
-                    actor_ref,
-                    event_at,
-                    action,
-                    target_type,
-                    target_ref,
-                    outcome,
-                    reason,
-                    correlation_id,
-                    hold_ref,
-                    before_state,
-                    after_state
-                )
-                VALUES (
-                    ?,
-                    ?,
-                    NULL,
-                    ?,
-                    ?,
-                    ?,
-                    'ACCOUNT_TYPE',
-                    ?,
-                    'SUCCESS',
-                    ?,
-                    ?,
-                    NULL,
-                    jsonb_build_object(
-                        'displayName', CAST(? AS text),
-                        'status', CAST(? AS text),
-                        'version', CAST(? AS bigint)
-                    ),
-                    jsonb_build_object(
-                        'displayName', CAST(? AS text),
-                        'status', CAST(? AS text),
-                        'version', CAST(? AS bigint)
-                    )
-                )
-                """,
+                        INSERT INTO public.audit_log (
+                            id,
+                            bank_id,
+                            company_id,
+                            actor_ref,
+                            event_at,
+                            action,
+                            target_type,
+                            target_ref,
+                            outcome,
+                            reason,
+                            correlation_id,
+                            hold_ref,
+                            before_state,
+                            after_state
+                        )
+                        VALUES (
+                            ?,
+                            ?,
+                            NULL,
+                            ?,
+                            ?,
+                            ?,
+                            'ACCOUNT_TYPE',
+                            ?,
+                            'SUCCESS',
+                            ?,
+                            ?,
+                            NULL,
+                            jsonb_build_object(
+                                'displayName', CAST(? AS text),
+                                'status', CAST(? AS text),
+                                'version', CAST(? AS bigint)
+                            ),
+                            jsonb_build_object(
+                                'displayName', CAST(? AS text),
+                                'status', CAST(? AS text),
+                                'version', CAST(? AS bigint)
+                            )
+                        )
+                        """,
                 auditId,
                 event.bankId(),
                 event.actorRef(),
@@ -219,30 +222,31 @@ public class AuditLogRepository {
             );
         }
     }
+
     /**
      * Inserts immutable audit evidence for maintenance of
      * an existing source bank account.
-     *
+     * <p>
      * Supports:
      * - Account metadata correction.
      * - Account suspension.
      * - Account restoration.
      * - Account closure.
-     *
+     * <p>
      * Only explicitly permitted account attributes are
      * included in the before-state and after-state JSON.
-     *
+     * <p>
      * Restricted source references, customer ownership
      * references and authentication information are excluded.
-     *
+     * <p>
      * Database exceptions must propagate to the enclosing
      * business transaction to prevent unaudited mutations.
-     *
+     * <p>
      * Related requirements:
      * FR-025, FR-028, FR-038 and BR-038.
      *
      * @param auditId generated audit record identifier
-     * @param event validated account maintenance event
+     * @param event   validated account maintenance event
      */
     public void insertBankAccountMaintained(
             UUID auditId,
@@ -251,51 +255,51 @@ public class AuditLogRepository {
 
         int insertedRows = jdbcTemplate.update(
                 """
-                INSERT INTO public.audit_log (
-                    id,
-                    bank_id,
-                    company_id,
-                    actor_ref,
-                    event_at,
-                    action,
-                    target_type,
-                    target_ref,
-                    outcome,
-                    reason,
-                    correlation_id,
-                    hold_ref,
-                    before_state,
-                    after_state
-                )
-                VALUES (
-                    ?,
-                    ?,
-                    NULL,
-                    ?,
-                    ?,
-                    ?,
-                    'BANK_ACCOUNT',
-                    ?,
-                    'SUCCESS',
-                    ?,
-                    ?,
-                    NULL,
-                    jsonb_build_object(
-                        'title', CAST(? AS text),
-                        'purpose', CAST(? AS text),
-                        'status', CAST(? AS text),
-                        'version', CAST(? AS bigint),
-                        'epoch', CAST(? AS bigint)
-                    ),
-                    jsonb_build_object(
-                        'title', CAST(? AS text),
-                        'purpose', CAST(? AS text),
-                        'status', CAST(? AS text),
-                        'version', CAST(? AS bigint),
-                        'epoch', CAST(? AS bigint)
-                    )
-                )
-                """,
+                        INSERT INTO public.audit_log (
+                            id,
+                            bank_id,
+                            company_id,
+                            actor_ref,
+                            event_at,
+                            action,
+                            target_type,
+                            target_ref,
+                            outcome,
+                            reason,
+                            correlation_id,
+                            hold_ref,
+                            before_state,
+                            after_state
+                        )
+                        VALUES (
+                            ?,
+                            ?,
+                            NULL,
+                            ?,
+                            ?,
+                            ?,
+                            'BANK_ACCOUNT',
+                            ?,
+                            'SUCCESS',
+                            ?,
+                            ?,
+                            NULL,
+                            jsonb_build_object(
+                                'title', CAST(? AS text),
+                                'purpose', CAST(? AS text),
+                                'status', CAST(? AS text),
+                                'version', CAST(? AS bigint),
+                                'epoch', CAST(? AS bigint)
+                            ),
+                            jsonb_build_object(
+                                'title', CAST(? AS text),
+                                'purpose', CAST(? AS text),
+                                'status', CAST(? AS text),
+                                'version', CAST(? AS bigint),
+                                'epoch', CAST(? AS bigint)
+                            )
+                        )
+                        """,
 
                 // Audit event identity and authenticated bank scope.
                 auditId,
@@ -348,22 +352,23 @@ public class AuditLogRepository {
             );
         }
     }
+
     /**
      * Appends sanitized source account denial evidence.
-     *
+     * <p>
      * The bank scope and actor must already have been
      * established through trusted server-side identity
      * resolution.
-     *
+     * <p>
      * No target reference or before/after snapshots
      * are recorded because access to the target
      * resource was not established.
-     *
+     * <p>
      * Related requirements:
      * FR-036, FR-038, BR-038 and NFR-009.
      *
      * @param auditId internally generated audit identity
-     * @param event validated denial event
+     * @param event   validated denial event
      */
     public void insertBankAccountDenied(
 
@@ -375,39 +380,39 @@ public class AuditLogRepository {
 
         int insertedRows = jdbcTemplate.update(
                 """
-                INSERT INTO public.audit_log (
-                    id,
-                    bank_id,
-                    company_id,
-                    actor_ref,
-                    event_at,
-                    action,
-                    target_type,
-                    target_ref,
-                    outcome,
-                    reason,
-                    correlation_id,
-                    hold_ref,
-                    before_state,
-                    after_state
-                )
-                VALUES (
-                    ?,
-                    ?,
-                    NULL,
-                    ?,
-                    ?,
-                    'BANK_ACCOUNT.MAINTAIN',
-                    'BANK_ACCOUNT',
-                    NULL,
-                    'DENIED',
-                    ?,
-                    ?,
-                    NULL,
-                    NULL,
-                    NULL
-                )
-                """,
+                        INSERT INTO public.audit_log (
+                            id,
+                            bank_id,
+                            company_id,
+                            actor_ref,
+                            event_at,
+                            action,
+                            target_type,
+                            target_ref,
+                            outcome,
+                            reason,
+                            correlation_id,
+                            hold_ref,
+                            before_state,
+                            after_state
+                        )
+                        VALUES (
+                            ?,
+                            ?,
+                            NULL,
+                            ?,
+                            ?,
+                            'BANK_ACCOUNT.MAINTAIN',
+                            'BANK_ACCOUNT',
+                            NULL,
+                            'DENIED',
+                            ?,
+                            ?,
+                            NULL,
+                            NULL,
+                            NULL
+                        )
+                        """,
 
                 auditId,
 
@@ -439,23 +444,23 @@ public class AuditLogRepository {
     /**
      * Inserts immutable audit evidence for successful creation
      * of a company's digital account association.
-     *
+     * <p>
      * Unlike bank-owned product and inventory operations,
      * account linking has both bank and company scope.
-     *
+     * <p>
      * The target reference identifies the digital link,
      * not the underlying source account.
-     *
+     * <p>
      * Only explicitly permitted fields are included in
      * the after-state JSONB snapshot.
-     *
+     * <p>
      * The caller must provide an existing business transaction.
-     *
+     * <p>
      * Related requirements:
      * FR-005, FR-036, FR-038, FR-041 and BR-038.
      *
      * @param auditId internally generated audit identity
-     * @param event validated immutable creation evidence
+     * @param event   validated immutable creation evidence
      */
     public void insertCompanyAccountLinkCreated(
 
@@ -467,43 +472,43 @@ public class AuditLogRepository {
 
         int insertedRows = jdbcTemplate.update(
                 """
-                INSERT INTO public.audit_log (
-                    id,
-                    bank_id,
-                    company_id,
-                    actor_ref,
-                    event_at,
-                    action,
-                    target_type,
-                    target_ref,
-                    outcome,
-                    reason,
-                    correlation_id,
-                    hold_ref,
-                    before_state,
-                    after_state
-                )
-                VALUES (
-                    ?,
-                    ?,
-                    ?,
-                    ?,
-                    ?,
-                    ?,
-                    ?,
-                    ?,
-                    'SUCCESS',
-                    ?,
-                    ?,
-                    NULL,
-                    NULL,
-                    jsonb_build_object(
-                        'accountId', CAST(? AS text),
-                        'status', CAST(? AS text),
-                        'version', CAST(? AS bigint)
-                    )
-                )
-                """,
+                        INSERT INTO public.audit_log (
+                            id,
+                            bank_id,
+                            company_id,
+                            actor_ref,
+                            event_at,
+                            action,
+                            target_type,
+                            target_ref,
+                            outcome,
+                            reason,
+                            correlation_id,
+                            hold_ref,
+                            before_state,
+                            after_state
+                        )
+                        VALUES (
+                            ?,
+                            ?,
+                            ?,
+                            ?,
+                            ?,
+                            ?,
+                            ?,
+                            ?,
+                            'SUCCESS',
+                            ?,
+                            ?,
+                            NULL,
+                            NULL,
+                            jsonb_build_object(
+                                'accountId', CAST(? AS text),
+                                'status', CAST(? AS text),
+                                'version', CAST(? AS bigint)
+                            )
+                        )
+                        """,
 
                 // Internally generated audit identity.
                 auditId,
@@ -551,13 +556,14 @@ public class AuditLogRepository {
             );
         }
     }
+
     /**
      * Persists successful digital account link withdrawal evidence.
-     *
+     * <p>
      * Both snapshots identify the same source account and link.
      * Withdrawal changes only the digital association, not the
      * source account's lifecycle or legal ownership.
-     *
+     * <p>
      * FR-026, FR-036, FR-038 and AT-038.
      */
     public void insertCompanyAccountLinkEnded(
@@ -567,41 +573,41 @@ public class AuditLogRepository {
 
         int insertedRows = jdbcTemplate.update(
                 """
-                INSERT INTO public.audit_log (
-                    id,
-                    bank_id,
-                    company_id,
-                    actor_ref,
-                    event_at,
-                    action,
-                    target_type,
-                    target_ref,
-                    outcome,
-                    reason,
-                    correlation_id,
-                    hold_ref,
-                    before_state,
-                    after_state
-                )
-                VALUES (
-                    ?, ?, ?, ?, ?, ?, ?, ?,
-                    'SUCCESS',
-                    ?, ?,
-                    NULL,
-                    jsonb_build_object(
-                        'accountId', CAST(? AS text),
-                        'status', CAST(? AS text),
-                        'version', CAST(? AS bigint),
-                        'endedAt', CAST(NULL AS text)
-                    ),
-                    jsonb_build_object(
-                        'accountId', CAST(? AS text),
-                        'status', CAST(? AS text),
-                        'version', CAST(? AS bigint),
-                        'endedAt', CAST(? AS text)
-                    )
-                )
-                """,
+                        INSERT INTO public.audit_log (
+                            id,
+                            bank_id,
+                            company_id,
+                            actor_ref,
+                            event_at,
+                            action,
+                            target_type,
+                            target_ref,
+                            outcome,
+                            reason,
+                            correlation_id,
+                            hold_ref,
+                            before_state,
+                            after_state
+                        )
+                        VALUES (
+                            ?, ?, ?, ?, ?, ?, ?, ?,
+                            'SUCCESS',
+                            ?, ?,
+                            NULL,
+                            jsonb_build_object(
+                                'accountId', CAST(? AS text),
+                                'status', CAST(? AS text),
+                                'version', CAST(? AS bigint),
+                                'endedAt', CAST(NULL AS text)
+                            ),
+                            jsonb_build_object(
+                                'accountId', CAST(? AS text),
+                                'status', CAST(? AS text),
+                                'version', CAST(? AS bigint),
+                                'endedAt', CAST(? AS text)
+                            )
+                        )
+                        """,
 
                 // Trusted audit identity and tenant scope.
                 auditId,
@@ -641,9 +647,10 @@ public class AuditLogRepository {
             );
         }
     }
+
     /**
      * Persists redacted denial evidence.
-     *
+     * <p>
      * Company and target references remain null because
      * the requested resource may belong to another tenant.
      */
@@ -654,27 +661,27 @@ public class AuditLogRepository {
 
         int insertedRows = jdbcTemplate.update(
                 """
-                INSERT INTO public.audit_log (
-                    id,
-                    bank_id,
-                    company_id,
-                    actor_ref,
-                    event_at,
-                    action,
-                    target_type,
-                    target_ref,
-                    outcome,
-                    reason,
-                    correlation_id,
-                    hold_ref,
-                    before_state,
-                    after_state
-                )
-                VALUES (
-                    ?, ?, NULL, ?, ?, ?, ?, NULL,
-                    'DENIED', ?, ?, NULL, NULL, NULL
-                )
-                """,
+                        INSERT INTO public.audit_log (
+                            id,
+                            bank_id,
+                            company_id,
+                            actor_ref,
+                            event_at,
+                            action,
+                            target_type,
+                            target_ref,
+                            outcome,
+                            reason,
+                            correlation_id,
+                            hold_ref,
+                            before_state,
+                            after_state
+                        )
+                        VALUES (
+                            ?, ?, NULL, ?, ?, ?, ?, NULL,
+                            'DENIED', ?, ?, NULL, NULL, NULL
+                        )
+                        """,
 
                 auditId,
                 event.bankId(),
@@ -702,18 +709,18 @@ public class AuditLogRepository {
     /**
      * Inserts append-only audit evidence for successful
      * company member creation.
-     *
+     * <p>
      * Bank and company scope must originate from the
      * authorized server-side creation scope.
-     *
+     * <p>
      * Personal information and authentication credentials
      * are deliberately excluded from the audit record.
-     *
+     * <p>
      * Database exceptions must propagate to the enclosing
      * member creation transaction.
      *
      * @param auditId generated audit record identifier
-     * @param event validated member creation audit event
+     * @param event   validated member creation audit event
      */
     public void insertCompanyUserCreated(
             UUID auditId,
@@ -721,39 +728,39 @@ public class AuditLogRepository {
 
         int insertedRows = jdbcTemplate.update(
                 """
-                INSERT INTO public.audit_log (
-                    id,
-                    bank_id,
-                    company_id,
-                    actor_ref,
-                    event_at,
-                    action,
-                    target_type,
-                    target_ref,
-                    outcome,
-                    reason,
-                    correlation_id,
-                    hold_ref,
-                    before_state,
-                    after_state
-                )
-                VALUES (
-                    ?,
-                    ?,
-                    ?,
-                    ?,
-                    ?,
-                    'MEMBER_CREATED',
-                    'COMPANY_USER',
-                    ?,
-                    'SUCCESS',
-                    'Member created',
-                    ?,
-                    NULL,
-                    NULL,
-                    NULL
-                )
-                """,
+                        INSERT INTO public.audit_log (
+                            id,
+                            bank_id,
+                            company_id,
+                            actor_ref,
+                            event_at,
+                            action,
+                            target_type,
+                            target_ref,
+                            outcome,
+                            reason,
+                            correlation_id,
+                            hold_ref,
+                            before_state,
+                            after_state
+                        )
+                        VALUES (
+                            ?,
+                            ?,
+                            ?,
+                            ?,
+                            ?,
+                            'MEMBER_CREATED',
+                            'COMPANY_USER',
+                            ?,
+                            'SUCCESS',
+                            'Member created',
+                            ?,
+                            NULL,
+                            NULL,
+                            NULL
+                        )
+                        """,
 
                 auditId,
                 event.bankId(),
@@ -779,21 +786,22 @@ public class AuditLogRepository {
             );
         }
     }
+
     /**
      * Inserts append-only audit evidence for a successful
      * company user profile modification.
-     *
+     * <p>
      * Tenant, actor and target information must originate
      * from the authorized application service.
-     *
+     * <p>
      * Actual contact values are intentionally excluded
      * from before_state and after_state.
-     *
+     * <p>
      * Database failures must propagate to the enclosing
      * profile maintenance transaction.
      *
      * @param auditId server-generated audit identifier
-     * @param event immutable profile maintenance audit evidence
+     * @param event   immutable profile maintenance audit evidence
      */
     public void insertProfile(
             UUID auditId,
@@ -802,46 +810,46 @@ public class AuditLogRepository {
 
         int insertedRows = jdbcTemplate.update(
                 """
-                INSERT INTO public.audit_log (
-                    id,
-                    bank_id,
-                    company_id,
-                    actor_ref,
-                    event_at,
-                    action,
-                    target_type,
-                    target_ref,
-                    outcome,
-                    reason,
-                    correlation_id,
-                    hold_ref,
-                    before_state,
-                    after_state
-                )
-                VALUES (
-                    ?,
-                    ?,
-                    ?,
-                    ?,
-                    ?,
-                    'COMPANY_USER_PROFILE_UPDATED',
-                    'COMPANY_USER',
-                    ?,
-                    'SUCCESS',
-                    'Company member contact profile updated',
-                    ?,
-                    NULL,
-                    jsonb_build_object(
-                        'version', CAST(? AS bigint)
-                    ),
-                    jsonb_build_object(
-                        'version', CAST(? AS bigint),
-                        'firstNameChanged', CAST(? AS boolean),
-                        'lastNameChanged', CAST(? AS boolean),
-                        'phoneChanged', CAST(? AS boolean)
-                    )
-                )
-                """,
+                        INSERT INTO public.audit_log (
+                            id,
+                            bank_id,
+                            company_id,
+                            actor_ref,
+                            event_at,
+                            action,
+                            target_type,
+                            target_ref,
+                            outcome,
+                            reason,
+                            correlation_id,
+                            hold_ref,
+                            before_state,
+                            after_state
+                        )
+                        VALUES (
+                            ?,
+                            ?,
+                            ?,
+                            ?,
+                            ?,
+                            'COMPANY_USER_PROFILE_UPDATED',
+                            'COMPANY_USER',
+                            ?,
+                            'SUCCESS',
+                            'Company member contact profile updated',
+                            ?,
+                            NULL,
+                            jsonb_build_object(
+                                'version', CAST(? AS bigint)
+                            ),
+                            jsonb_build_object(
+                                'version', CAST(? AS bigint),
+                                'firstNameChanged', CAST(? AS boolean),
+                                'lastNameChanged', CAST(? AS boolean),
+                                'phoneChanged', CAST(? AS boolean)
+                            )
+                        )
+                        """,
 
                 // Audit identity and authorized tenant scope.
                 auditId,
@@ -881,4 +889,121 @@ public class AuditLogRepository {
             );
         }
     }
+
+    /**
+     * Inserts append-only audit evidence for successful
+     * invitation issuance or intentional replacement.
+     * <p>
+     * Tenant and actor information must originate from
+     * trusted authorization and application logic.
+     * <p>
+     * Credentials, token digests and personal contact values
+     * are intentionally excluded from the audit JSON.
+     * <p>
+     * Any persistence failure must propagate to the enclosing
+     * invitation transaction.
+     *
+     * @param auditId server-generated audit identifier
+     * @param event   validated invitation audit evidence
+     */
+    public void insertInvitation(
+            UUID auditId,
+            InvitationAudit event) {
+
+        // Distinguish initial issuance from intentional replacement.
+        String action = event.replacement()
+                ? "INVITATION_REPLACED"
+                : "INVITATION_ISSUED";
+
+        // Use a server-controlled reason because this operation
+        // currently does not accept a client-supplied reason.
+        String reason = event.replacement()
+                ? "Company member invitation replaced"
+                : "Company member invitation issued";
+
+        int insertedRows = jdbcTemplate.update(
+                """
+                        INSERT INTO public.audit_log (
+                            id,
+                            bank_id,
+                            company_id,
+                            actor_ref,
+                            event_at,
+                            action,
+                            target_type,
+                            target_ref,
+                            outcome,
+                            reason,
+                            correlation_id,
+                            hold_ref,
+                            before_state,
+                            after_state
+                        )
+                        VALUES (
+                            ?,
+                            ?,
+                            ?,
+                            ?,
+                            ?,
+                            ?,
+                            'INVITATION',
+                            ?,
+                            'SUCCESS',
+                            ?,
+                            ?,
+                            NULL,
+                            CASE
+                                WHEN CAST(? AS uuid) IS NULL THEN NULL
+                                ELSE jsonb_build_object(
+                                    'previousIssue', CAST(? AS uuid),
+                                    'status', 'ISSUED'
+                                )
+                            END,
+                            jsonb_build_object(
+                                'member', CAST(? AS uuid),
+                                'status', 'ISSUED',
+                                'delivery', 'PENDING'
+                            )
+                        )
+                        """,
+
+                // Audit identity and tenant scope.
+                auditId,
+                event.bankId(),
+                event.companyId(),
+
+                // Authenticated administrator.
+                event.actorRef(),
+
+                // Follow the existing UTC audit convention.
+                event.eventAt().atOffset(ZoneOffset.UTC),
+
+                action,
+
+                // The audit target is the newly issued invitation.
+                event.invitationId().toString(),
+
+                reason,
+
+                // Trace the event back to the originating request.
+                event.correlationId(),
+
+                // Previous invitation evidence, if replacing.
+                event.previousInvitationId(),
+                event.previousInvitationId(),
+
+                // Intended company member.
+                event.memberId()
+        );
+
+        // Exactly one immutable audit record must be inserted.
+        // Unexpected results must fail the business transaction.
+        if (insertedRows != 1) {
+
+            throw new IllegalStateException(
+                    "Invitation audit insertion failed"
+            );
+        }
+    }
+
 }
