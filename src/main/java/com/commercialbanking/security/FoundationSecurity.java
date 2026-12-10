@@ -709,6 +709,20 @@ public class FoundationSecurity {
                                         "/api/v1/company/users"
                                 ).access(companyOnly)
                         /*
+                         * A11 - Company member invitation issuance and replacement.
+                         *
+                         * Only authenticated company realm identities may access
+                         * this endpoint.
+                         *
+                         * InvitationService independently enforces protected
+                         * primary administrator authority, tenant isolation,
+                         * member eligibility and idempotency.
+                         */
+                        .requestMatchers(
+                                HttpMethod.POST,
+                                "/api/v1/company/users/{id}/invitations"
+                        ).access(companyOnly)
+                        /*
                          * A11 - Company user contact profile maintenance.
                          *
                          * The endpoint remains disabled until the feature flag

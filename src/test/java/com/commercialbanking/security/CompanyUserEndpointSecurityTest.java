@@ -54,6 +54,13 @@ import com.commercialbanking.user.application.ProfilePatch;
 import com.commercialbanking.user.application.MemberCommandException;
 import com.commercialbanking.user.web.ProfileController;
 import java.nio.charset.StandardCharsets;
+import com.commercialbanking.user.application.InvitationService;
+import com.commercialbanking.user.domain.InvitationDeliveryState;
+import com.commercialbanking.user.domain.InvitationStatus;
+import com.commercialbanking.user.persistence.Invitation;
+import com.commercialbanking.user.web.InvitationController;
+
+import java.time.Instant;
 
 @SpringJUnitWebConfig(
         CompanyUserEndpointSecurityTest.TestConfiguration.class
@@ -88,6 +95,11 @@ class CompanyUserEndpointSecurityTest {
 
     private static final String DETAIL_PATH =
             USERS_PATH + "/" + MEMBER_ID;
+    private static final String INVITATION_PATH =
+            DETAIL_PATH + "/invitations";
+
+    private static final String INVITATION_KEY =
+            "invitation-command-test";
 
     private static final String CORRELATION_ID =
             "8c531cbe-a916-4e65-a716-f9ca5a68e816";
@@ -105,6 +117,9 @@ class CompanyUserEndpointSecurityTest {
     @Autowired
     private ProfileService profileService;
 
+    @Autowired
+    private InvitationService invitationService;
+
     private MockMvc mvc;
 
 
@@ -114,7 +129,7 @@ class CompanyUserEndpointSecurityTest {
         // Spring reuses the application context.
         // Reset mocks to isolate every test execution.
         // Reset all application service mocks between test executions.
-        reset(listService, memberService, profileService);
+        reset(listService, memberService, profileService,invitationService);
 
         mvc = MockMvcBuilders
 
@@ -1154,6 +1169,548 @@ class CompanyUserEndpointSecurityTest {
                 correlationId
         );
     }
+    @Test
+    void rejectsUnauthenticatedInvitationRequest()
+            throws Exception {
+
+        mvc.perform(post(INVITATION_PATH)
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        ))
+
+                .andExpect(status().isUnauthorized())
+
+                .andExpect(header().string(
+                        "WWW-Authenticate",
+                        "Bearer"
+                ))
+
+                .andExpect(jsonPath("$.error.code")
+                        .value("AUTHENTICATION_REQUIRED"))
+
+                .andExpect(jsonPath("$.error.correlationId")
+                        .value(CORRELATION_ID));
+
+        // Authentication failure must occur before
+        // invocation of invitation business logic.
+        verifyNoInteractions(invitationService);
+    }
+    @Test
+    void rejectsBankStaffInvitationRequest()
+            throws Exception {
+
+        mvc.perform(post(INVITATION_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(BANK_ISSUER)
+                                .subject("bank-admin-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        ))
+
+                .andExpect(status().isForbidden())
+
+                .andExpect(jsonPath("$.error.code")
+                        .value("ACTION_FORBIDDEN"))
+
+                .andExpect(jsonPath("$.error.correlationId")
+                        .value(CORRELATION_ID));
+
+        verifyNoInteractions(invitationService);
+    }
+    @Test
+    void companyInvitationReturnsSafeMetadata()
+            throws Exception {
+
+        UUID memberId = UUID.fromString(MEMBER_ID);
+
+        UUID invitationId = UUID.randomUUID();
+
+        UUID correlationId =
+                UUID.fromString(CORRELATION_ID);
+
+        String tag = ProfilePatch.tag(memberId, 1L);
+
+        Instant expiresAt =
+                Instant.parse("2026-12-10T10:00:00Z");
+
+        var metadata = new Invitation.Metadata(
+                invitationId,
+                InvitationStatus.ISSUED,
+                InvitationDeliveryState.PENDING,
+                expiresAt
+        );
+
+        when(invitationService.issue(
+                memberId,
+                null,
+                INVITATION_KEY,
+                List.of(tag),
+                correlationId
+
+        )).thenReturn(metadata);
+
+        mvc.perform(post(INVITATION_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(COMPANY_ISSUER)
+                                .subject("company-admin-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .header(
+                                "Idempotency-Key",
+                                INVITATION_KEY
+                        )
+
+                        .header("If-Match", tag))
+
+                .andExpect(status().isCreated())
+
+                .andExpect(header().string(
+                        "Cache-Control",
+                        "no-store"
+                ))
+
+                .andExpect(jsonPath("$.data.id")
+                        .value(invitationId.toString()))
+
+                .andExpect(jsonPath("$.data.status")
+                        .value("ISSUED"))
+
+                .andExpect(jsonPath("$.data.deliveryState")
+                        .value("PENDING"))
+
+                .andExpect(jsonPath("$.data.expiresAt")
+                        .exists())
+
+                .andExpect(jsonPath("$.meta.correlationId")
+                        .value(CORRELATION_ID))
+
+                // Verify that only safe metadata is exposed.
+                .andExpect(jsonPath("$.data.token")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.data.rawToken")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.data.tokenDigest")
+                        .doesNotExist())
+
+                .andExpect(jsonPath("$.data.email")
+                        .doesNotExist());
+
+        verify(invitationService).issue(
+                memberId,
+                null,
+                INVITATION_KEY,
+                List.of(tag),
+                correlationId
+        );
+    }
+    @Test
+    void passesExpectedPreviousInvitationToService()
+            throws Exception {
+
+        UUID memberId = UUID.fromString(MEMBER_ID);
+
+        UUID previousId = UUID.randomUUID();
+
+        UUID replacementId = UUID.randomUUID();
+
+        UUID correlationId =
+                UUID.fromString(CORRELATION_ID);
+
+        String tag = ProfilePatch.tag(memberId, 1L);
+
+        when(invitationService.issue(
+                memberId,
+                previousId,
+                INVITATION_KEY,
+                List.of(tag),
+                correlationId
+
+        )).thenReturn(
+                new Invitation.Metadata(
+                        replacementId,
+                        InvitationStatus.ISSUED,
+                        InvitationDeliveryState.PENDING,
+                        Instant.parse("2026-12-10T10:00:00Z")
+                )
+        );
+
+        mvc.perform(post(INVITATION_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(COMPANY_ISSUER)
+                                .subject("company-admin-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .header(
+                                "Idempotency-Key",
+                                INVITATION_KEY
+                        )
+
+                        .header(
+                                "Replace-Invitation-Id",
+                                previousId.toString()
+                        )
+
+                        .header("If-Match", tag))
+
+                .andExpect(status().isCreated())
+
+                .andExpect(jsonPath("$.data.id")
+                        .value(replacementId.toString()));
+
+        // Verify that replacement identifies the exact
+        // previous issue rather than replacing arbitrarily.
+        verify(invitationService).issue(
+                memberId,
+                previousId,
+                INVITATION_KEY,
+                List.of(tag),
+                correlationId
+        );
+    }
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{}",
+            "{\"email\":\"other@example.test\"}",
+            "{\"status\":\"ACTIVE\"}",
+            "{\"companyId\":\"foreign-company\"}",
+            "{\"token\":\"client-controlled-token\"}",
+            "{\"expiresAt\":\"2027-01-01T00:00:00Z\"}"
+    })
+    void rejectsInvitationRequestBody(String body)
+            throws Exception {
+
+        mvc.perform(post(INVITATION_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(COMPANY_ISSUER)
+                                .subject("company-admin-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .contentType("application/json")
+
+                        .content(body))
+
+                .andExpect(status().isBadRequest())
+
+                .andExpect(jsonPath("$.error.code")
+                        .value("REQUEST_MALFORMED"));
+
+        // No client-supplied invitation fields may
+        // reach the application service.
+        verifyNoInteractions(invitationService);
+    }
+    @Test
+    void rejectsInvitationQueryParameters()
+            throws Exception {
+
+        mvc.perform(post(
+                        INVITATION_PATH
+                                + "?email=other@example.test"
+                )
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(COMPANY_ISSUER)
+                                .subject("company-admin-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        ))
+
+                .andExpect(status().isBadRequest())
+
+                .andExpect(jsonPath("$.error.code")
+                        .value("REQUEST_MALFORMED"));
+
+        verifyNoInteractions(invitationService);
+    }
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "invalid-uuid",
+            "1-1-1-1-1",
+            "",
+            " "
+    })
+    void rejectsInvalidPreviousInvitationReference(
+            String previousId) throws Exception {
+
+        mvc.perform(post(INVITATION_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(COMPANY_ISSUER)
+                                .subject("company-admin-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .header(
+                                "Idempotency-Key",
+                                INVITATION_KEY
+                        )
+
+                        .header(
+                                "Replace-Invitation-Id",
+                                previousId
+                        ))
+
+                .andExpect(status().isBadRequest())
+
+                .andExpect(jsonPath("$.error.code")
+                        .value("REQUEST_MALFORMED"));
+
+        verifyNoInteractions(invitationService);
+    }
+    @Test
+    void rejectsMultipleInvitationIdempotencyKeys()
+            throws Exception {
+
+        mvc.perform(post(INVITATION_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(COMPANY_ISSUER)
+                                .subject("company-admin-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .header(
+                                "Idempotency-Key",
+                                "first-key",
+                                "second-key"
+                        ))
+
+                .andExpect(status().isBadRequest())
+
+                .andExpect(jsonPath("$.error.code")
+                        .value("REQUEST_MALFORMED"));
+
+        verifyNoInteractions(invitationService);
+    }
+    @Test
+    void rejectsMultiplePreviousInvitationReferences()
+            throws Exception {
+
+        mvc.perform(post(INVITATION_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(COMPANY_ISSUER)
+                                .subject("company-admin-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .header(
+                                "Idempotency-Key",
+                                INVITATION_KEY
+                        )
+
+                        .header(
+                                "Replace-Invitation-Id",
+                                UUID.randomUUID().toString(),
+                                UUID.randomUUID().toString()
+                        ))
+
+                .andExpect(status().isBadRequest())
+
+                .andExpect(jsonPath("$.error.code")
+                        .value("REQUEST_MALFORMED"));
+
+        verifyNoInteractions(invitationService);
+    }
+    @Test
+    void ordinaryCompanyMemberCannotIssueInvitation()
+            throws Exception {
+
+        UUID memberId = UUID.fromString(MEMBER_ID);
+
+        String tag = ProfilePatch.tag(memberId, 1L);
+
+        when(invitationService.issue(
+                memberId,
+                null,
+                INVITATION_KEY,
+                List.of(tag),
+                UUID.fromString(CORRELATION_ID)
+
+        )).thenThrow(
+                new AccessDeniedException(
+                        "Primary administrator authority required"
+                )
+        );
+
+        mvc.perform(post(INVITATION_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(COMPANY_ISSUER)
+                                .subject("ordinary-member-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .header(
+                                "Idempotency-Key",
+                                INVITATION_KEY
+                        )
+
+                        .header("If-Match", tag))
+
+                .andExpect(status().isForbidden())
+
+                .andExpect(jsonPath("$.error.code")
+                        .value("ACTION_FORBIDDEN"))
+
+                .andExpect(jsonPath("$.error.correlationId")
+                        .value(CORRELATION_ID));
+
+        verify(invitationService).issue(
+                memberId,
+                null,
+                INVITATION_KEY,
+                List.of(tag),
+                UUID.fromString(CORRELATION_ID)
+        );
+    }
+    @ParameterizedTest
+    @ValueSource(ints = {
+            400,
+            404,
+            409,
+            412,
+            428,
+            503
+    })
+    void mapsInvitationBusinessExceptions(int httpStatus)
+            throws Exception {
+
+        UUID memberId = UUID.fromString(MEMBER_ID);
+
+        String tag = ProfilePatch.tag(memberId, 1L);
+
+        MemberCommandException failure = switch (httpStatus) {
+
+            case 400 -> new MemberCommandException(
+                    400,
+                    "REQUEST_MALFORMED",
+                    "Invalid invitation command."
+            );
+
+            case 404 -> MemberCommandException.notFound();
+
+            case 409 -> new MemberCommandException(
+                    409,
+                    "STATE_CONFLICT",
+                    "Invitation state conflict."
+            );
+
+            case 412 -> new MemberCommandException(
+                    412,
+                    "PRECONDITION_FAILED",
+                    "Member version has changed."
+            );
+
+            case 428 -> new MemberCommandException(
+                    428,
+                    "PRECONDITION_REQUIRED",
+                    "If-Match is required."
+            );
+
+            case 503 -> MemberCommandException.unavailable();
+
+            default -> throw new IllegalArgumentException(
+                    "Unsupported test status"
+            );
+        };
+
+        when(invitationService.issue(
+                memberId,
+                null,
+                INVITATION_KEY,
+                List.of(tag),
+                UUID.fromString(CORRELATION_ID)
+
+        )).thenThrow(failure);
+
+        mvc.perform(post(INVITATION_PATH)
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(COMPANY_ISSUER)
+                                .subject("company-admin-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        )
+
+                        .header(
+                                "Idempotency-Key",
+                                INVITATION_KEY
+                        )
+
+                        .header("If-Match", tag))
+
+                .andExpect(status().is(httpStatus))
+
+                .andExpect(header().string(
+                        "Cache-Control",
+                        "no-store"
+                ))
+
+                .andExpect(jsonPath("$.error.code")
+                        .value(failure.getCode()))
+
+                .andExpect(jsonPath("$.error.correlationId")
+                        .value(CORRELATION_ID));
+    }
+    @Test
+    void invitationRedemptionEndpointRemainsBlocked()
+            throws Exception {
+
+        // D2.5 redemption has not been implemented.
+        // Preserve the existing default-deny policy.
+        mvc.perform(post("/api/v1/auth/invitations/redeem")
+
+                        .with(jwt().jwt(token -> token
+                                .issuer(COMPANY_ISSUER)
+                                .subject("company-member-101")))
+
+                        .header(
+                                "X-Correlation-ID",
+                                CORRELATION_ID
+                        ))
+
+                .andExpect(status().isForbidden());
+
+        verifyNoInteractions(invitationService);
+    }
 
 
 
@@ -1173,6 +1730,8 @@ class CompanyUserEndpointSecurityTest {
             CompanyUserMemberController.class,
             ProfileController.class,
 
+            // D2.4 - Actual invitation REST controller.
+            InvitationController.class,
 
             // Preserve existing module error handling.
             CompanyUserListErrors.class
@@ -1209,5 +1768,13 @@ class CompanyUserEndpointSecurityTest {
             // but isolate the application service from its dependencies.
             return mock(ProfileService.class);
         }
+        @Bean
+        InvitationService invitationService() {
+
+            // Mock application processing while testing
+            // the real controller and security filter chain.
+            return mock(InvitationService.class);
+        }
     }
+
 }

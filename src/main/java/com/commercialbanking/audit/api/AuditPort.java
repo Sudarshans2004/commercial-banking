@@ -52,5 +52,16 @@ public interface AuditPort {
      * @param event immutable profile maintenance audit evidence
      */
     void appendProfileSuccess(ProfileAudit event);
+    /**
+     * Appends successful invitation issuance or
+     * replacement audit evidence.
+     *
+     * Must participate in the existing invitation transaction
+     * so that invitation mutations, command receipts and
+     * audit evidence commit or roll back together.
+     *
+     * @param event validated immutable invitation audit event
+     */
+    void appendInvitationSuccess(InvitationAudit event);
 
 }

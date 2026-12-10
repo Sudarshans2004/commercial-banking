@@ -10,6 +10,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import com.commercialbanking.audit.api.CompanyUserCreatedAudit;
 import com.commercialbanking.audit.api.ProfileAudit;
+import com.commercialbanking.audit.api.InvitationAudit;
 
 /**
  * Append-only persistence repository for audit evidence.
@@ -393,6 +394,121 @@ public class AuditLogRepository {
 
             throw new IllegalStateException(
                     "Company user profile maintenance audit insertion failed"
+            );
+        }
+    }
+    /**
+     * Inserts append-only audit evidence for successful
+     * invitation issuance or intentional replacement.
+     *
+     * Tenant and actor information must originate from
+     * trusted authorization and application logic.
+     *
+     * Credentials, token digests and personal contact values
+     * are intentionally excluded from the audit JSON.
+     *
+     * Any persistence failure must propagate to the enclosing
+     * invitation transaction.
+     *
+     * @param auditId server-generated audit identifier
+     * @param event validated invitation audit evidence
+     */
+    public void insertInvitation(
+            UUID auditId,
+            InvitationAudit event) {
+
+        // Distinguish initial issuance from intentional replacement.
+        String action = event.replacement()
+                ? "INVITATION_REPLACED"
+                : "INVITATION_ISSUED";
+
+        // Use a server-controlled reason because this operation
+        // currently does not accept a client-supplied reason.
+        String reason = event.replacement()
+                ? "Company member invitation replaced"
+                : "Company member invitation issued";
+
+        int insertedRows = jdbcTemplate.update(
+                """
+                INSERT INTO public.audit_log (
+                    id,
+                    bank_id,
+                    company_id,
+                    actor_ref,
+                    event_at,
+                    action,
+                    target_type,
+                    target_ref,
+                    outcome,
+                    reason,
+                    correlation_id,
+                    hold_ref,
+                    before_state,
+                    after_state
+                )
+                VALUES (
+                    ?,
+                    ?,
+                    ?,
+                    ?,
+                    ?,
+                    ?,
+                    'INVITATION',
+                    ?,
+                    'SUCCESS',
+                    ?,
+                    ?,
+                    NULL,
+                    CASE
+                        WHEN CAST(? AS uuid) IS NULL THEN NULL
+                        ELSE jsonb_build_object(
+                            'previousIssue', CAST(? AS uuid),
+                            'status', 'ISSUED'
+                        )
+                    END,
+                    jsonb_build_object(
+                        'member', CAST(? AS uuid),
+                        'status', 'ISSUED',
+                        'delivery', 'PENDING'
+                    )
+                )
+                """,
+
+                // Audit identity and tenant scope.
+                auditId,
+                event.bankId(),
+                event.companyId(),
+
+                // Authenticated administrator.
+                event.actorRef(),
+
+                // Follow the existing UTC audit convention.
+                event.eventAt().atOffset(ZoneOffset.UTC),
+
+                action,
+
+                // The audit target is the newly issued invitation.
+                event.invitationId().toString(),
+
+                reason,
+
+                // Trace the event back to the originating request.
+                event.correlationId(),
+
+                // Previous invitation evidence, if replacing.
+                event.previousInvitationId(),
+                event.previousInvitationId(),
+
+                // Intended company member.
+                event.memberId()
+        );
+
+        // Exactly one immutable audit record must be inserted.
+        // Unexpected results must fail the business transaction.
+        if (insertedRows != 1) {
+
+            throw new IllegalStateException(
+                    "Invitation audit insertion failed"
             );
         }
     }
