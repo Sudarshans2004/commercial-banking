@@ -46,8 +46,6 @@ import java.util.Optional;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.security.authorization.AuthorizationDecision;
 
 /**
  * Shared security configuration for the Commercial Banking application.
@@ -679,35 +677,28 @@ public class FoundationSecurity {
                                 HttpMethod.PATCH,
                                 "/api/v1/bank/account-types/{type}"
                         ).access(bankStaffOnly)
-                                 /*
-                                 * A11: Company user listing and member detail.
-                                 *
-                                 * Only authenticated company identities may access
-                                 * these endpoints.
-                                 *
-                                 * Application services independently enforce
-                                 * administrator authority and tenant isolation.
-                                 */
-                                .requestMatchers(
-                                        HttpMethod.GET,
-                                        "/api/v1/company/users",
-                                        "/api/v1/company/users/{id}"
-                                ).access(companyOnly)
 
-                            /*
-                             * A11: Company user creation.
-                             *
-                             * The existing security chain verifies authentication
-                             * and applicable session requirements.
-                             *
-                             * CompanyUserMemberService independently enforces
-                             * administrator authority, company scope, validation,
-                             * idempotency and transactional success auditing.
-                             */
-                                .requestMatchers(
-                                        HttpMethod.POST,
-                                        "/api/v1/company/users"
-                                ).access(companyOnly)
+                        /*
+                         * A11: Company user listing and member detail.
+                         * Only company identities may access these routes.
+                         * Services independently enforce administrator authority and tenant isolation.
+                         */
+                        .requestMatchers(
+                                HttpMethod.GET,
+                                "/api/v1/company/users",
+                                "/api/v1/company/users/{id}"
+                        ).access(companyOnly)
+
+                        /*
+                         * A11: Company user creation.
+                         * The service enforces administrator authority, company scope,
+                         * validation, idempotency and transactional success auditing.
+                         */
+                        .requestMatchers(
+                                HttpMethod.POST,
+                                "/api/v1/company/users"
+                        ).access(companyOnly)
+
                         /*
                          * A11 - Company user contact profile maintenance.
                          *
@@ -737,18 +728,89 @@ public class FoundationSecurity {
                             );
                         })
 
+                        /*
+                         * A04: List existing source bank accounts.
+                         *
+                         * Restrict inventory retrieval to authenticated Bank Staff.
+                         *
+                         * Local Bank Admin authority and authorized bank scope
+                         * are independently verified by BankAccountInventoryService
+                         * through the existing BankScopePolicy.
+                         */
+                        .requestMatchers(
+                                HttpMethod.GET,
+                                "/api/v1/bank/accounts"
+                        ).access(bankStaffOnly)
 
                         /*
-                         * Deny all other routes until they have
-                         * been explicitly integrated and authorized.
+                         * A04: Maintain existing source bank accounts.
+                         *
+                         * Restrict account metadata and lifecycle maintenance
+                         * to authenticated Bank Staff.
+                         *
+                         * JWT validation, MFA and session enforcement are
+                         * performed by the existing authentication infrastructure.
+                         *
+                         * Active local Bank Admin authority and bank scope
+                         * are independently verified by the maintenance service
+                         * inside the business transaction.
+                         *
+                         * Source account creation and deletion remain prohibited.
                          */
+                        .requestMatchers(
+                                HttpMethod.PATCH,
+                                "/api/v1/bank/accounts/{accountId}"
+                        ).access(bankStaffOnly)
+
+                        /*
+                         * A04: List a registered company's digital account links.
+                         *
+                         * Only authenticated Bank Staff may access this endpoint.
+                         *
+                         * Local Bank Admin authority and company ownership
+                         * within the authorized bank are independently verified
+                         * by CompanyAccountLinkListService.
+                         *
+                         * This matcher authorizes GET only. Creation and withdrawal
+                         * are covered by separate method-specific matchers below.
+                         */
+                        .requestMatchers(
+                                HttpMethod.GET,
+                                "/api/v1/bank/companies/{companyId}/links"
+                        ).access(bankStaffOnly)
+
+                        /*
+                         * A04: Create a digital link to an existing bank account.
+                         *
+                         * Route access is restricted to bank-staff identities.
+                         * Current administrator authority, customer ownership,
+                         * relationship eligibility and retry safety are enforced
+                         * independently by the application service.
+                         */
+                        .requestMatchers(
+                                HttpMethod.POST,
+                                "/api/v1/bank/companies/{companyId}/links"
+                        ).access(bankStaffOnly)
+                        /*
+                         * A04: Permanent digital account link withdrawal.
+                         *
+                         * Only authenticated bank-staff identities may access
+                         * this route. The application service independently
+                         * verifies current Bank Admin authority, tenant scope,
+                         * account ownership and expected resource version.
+                         */
+                        .requestMatchers(
+                                HttpMethod.PATCH,
+                                "/api/v1/bank/companies/{companyId}/links/{linkId}"
+                        ).access(bankStaffOnly)
+                        // All routes not explicitly authorized above remain denied.
                         .anyRequest().denyAll()
                 )
 
                 .build();
     }
 
-    /**l̥
+    /**
      * Disables local username/password authentication.
      *
      * User authentication is performed through the configured

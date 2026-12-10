@@ -1,12 +1,11 @@
 # Developer Synchronization and Implementation Status
 
 - **Project:** US Commercial Banking Administration and Entitlement Management System
-- **Last Updated:** 9 December 2026
+- **Last Updated:** 10 December 2026
 - **Release:** 1.0 — Core Administration Modules
 - **Architecture:** Modular Monolith
 - **Development Team:** Developer 1 and Developer 2
-- **Current Status:** D2.3 integrated; UIT locally verified with 905 passing tests; final CI, review and merge pending.
-
+- **Current Status:** D2.3 and UIT integrated into dev. Developer 1 P5 implementation and local regression completed with 1,444 passing tests. P5 final review, CI and merge pending. Section 18 contains the latest verified status.
 ---
 
 ## 1. Project Development Scope
@@ -1373,3 +1372,263 @@ Detailed development reports remain local and must not be committed.
 **Local Status: COMPLETED AND VERIFIED - 905 tests passed.**
 
 **Integration Status: PARTIALLY COMPLETED - CI, review and merge pending.**
+
+---
+
+## 18. Developer 1 — P5 Account Inventory and Company Account Linking
+
+- **Date:** 10 December 2026
+- **Developer:** Developer 1
+- **Task:** P5 — Account Management
+- **Branch:** `feature/account-management`
+- **Integrated baseline:** `b6ccdfb`
+- **Local implementation:** COMPLETED AND VERIFIED
+- **Integration status:** PARTIALLY COMPLETED — final review, commit, CI and merge pending.
+
+This section supersedes outdated implementation and integration statuses in earlier sections. Historical development and testing records remain preserved.
+
+### 18.1 Shared Integration Status
+
+- D2.3 integrated through PR #10, merge commit `50d5e1b`.
+- Unified Integration Testing integrated through PR #11, merge commit `b6ccdfb`.
+- Developer 1 synchronized `feature/account-management` with the latest fetched `origin/dev`.
+- P5 implementation restored from its verified backup stash.
+- P4 and P5 backup stashes preserved.
+- Developer 1 independently configured and verified the UIT environment.
+
+Four shared class conflicts were resolved:
+
+- `AuditPort.java`
+- `AuditWriter.java`
+- `AuditLogRepository.java`
+- `FoundationSecurity.java`
+
+Both developers' audit contracts, persistence operations and endpoint authorization rules were retained.
+
+Developer 2's profile maintenance feature flag remains disabled by default.
+
+### 18.2 Requirement and Architecture Mapping
+
+| Reference | Implemented scope |
+|---|---|
+| FR-005 | Existing account linking |
+| FR-006 | Account lifecycle-related access restrictions |
+| FR-025, FR-026 | Account association and withdrawal controls |
+| FR-036 | Tenant isolation |
+| FR-037 | Optimistic concurrency |
+| FR-038 | Transactional audit integrity |
+| FR-041 | Command retry safety |
+| Architecture API A04 | Account inventory and company account links |
+
+Relevant database entities:
+
+- `bank_account`
+- `account_type`
+- `company`
+- `company_account_link`
+- `audit_log`
+- `command_receipt`
+
+Requirement mapping identifies the implemented P5 scope and does not imply completion of every acceptance criterion associated with these requirements.
+
+### 18.3 Implemented Functionality
+
+- Source bank account domain model and lifecycle.
+- Bank-scoped account inventory listing.
+- Cursor-based pagination and account filtering.
+- Account title and purpose maintenance.
+- Source account suspension, restoration and closure.
+- Optimistic concurrency using ETag and If-Match.
+- Account eligibility and customer ownership validation.
+- Company account link listing.
+- Idempotent company account link creation.
+- Duplicate live link prevention.
+- Company account link withdrawal.
+- Relinking using a new digital link identity.
+- Historical relationship preservation.
+- Transactional success auditing.
+- Independent security denial auditing.
+- PostgreSQL concurrency and rollback verification.
+
+### 18.4 Implemented APIs
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/api/v1/bank/accounts` | List source bank accounts |
+| PATCH | `/api/v1/bank/accounts/{accountId}` | Maintain source bank accounts |
+| GET | `/api/v1/bank/companies/{companyId}/links` | List company account links |
+| POST | `/api/v1/bank/companies/{companyId}/links` | Create a digital account link |
+| PATCH | `/api/v1/bank/companies/{companyId}/links/{linkId}` | Withdraw a digital account link |
+
+POST account linking requires an Idempotency-Key header.
+
+PATCH operations require a resource-specific If-Match header.
+
+All endpoints require authenticated Bank Staff identity, valid session status, applicable local administrator authority and correct bank scope.
+
+### 18.5 Business Rules
+
+- Only existing source bank accounts can be linked.
+- The account and company must belong to the same bank.
+- The account owner customer reference must match the company's customer reference.
+- New links require an eligible company, active source account and active account product.
+- The implemented company eligibility policy requires an APPROVED relationship and PENDING or ACTIVE digital status.
+- Suspended and closed source accounts cannot receive new links.
+- An account cannot have multiple simultaneous live links.
+- ENDED digital links cannot be reactivated.
+- Relinking creates a new digital link UUID.
+- Withdrawal does not close or modify the underlying source account.
+- Source account suspension and closure advance the authorization epoch.
+- Account metadata maintenance does not independently advance the authorization epoch.
+- Failed commands must not persist successful command receipts.
+- Identical valid idempotent retries must not create duplicate links or duplicate success audit records.
+- Successful business mutations and their audits must commit atomically.
+- Security denial evidence is independently persisted after rollback, with unauthorized resource references omitted.
+
+The relationship eligibility interpretation remains subject to joint requirement review. Downstream entitlement enforcement remains a separate implementation responsibility.
+
+### 18.6 Shared Infrastructure Changes
+
+Existing shared infrastructure was extended rather than duplicated.
+
+Reused components include:
+
+- `BankScopePolicy`
+- `BankActorWriteAuthority`
+- `IdempotencyService`
+- `CommandDigests`
+- `CommandReceiptRepository`
+- `ResourceVersionHeaders`
+- Shared API response and error contracts.
+
+Shared repository extensions provide scoped locking for company and account product records.
+
+Success audit operations retain mandatory participation in the enclosing business transaction.
+
+Denial audit writers use independent transactions.
+
+No new application dependencies or production Flyway migrations were introduced by P5.
+
+### 18.7 Developer 1 UIT Environment
+
+| Resource | Configuration |
+|---|---|
+| Development PostgreSQL | 127.0.0.1:5433 / banking_dev |
+| Integration PostgreSQL | 127.0.0.1:5434 |
+| Migration role | banking_owner |
+| Runtime role | banking_app |
+| Redis | 127.0.0.1:6379 |
+| Development Redis database | 0 |
+| Integration Redis database | 1 |
+| JVM timezone | UTC |
+
+All four integration databases are available:
+
+- `banking_test`
+- `banking_shared_test`
+- `d21_users_test`
+- `d22_users_test`
+
+Developer 1's legacy integration database volume was preserved.
+
+Three missing logical databases were provisioned using the existing restricted runtime role.
+
+Legacy synthetic fixture identifiers were reconciled with the approved UIT fixture requirements. The subsequent fixture preparation and complete regression succeeded.
+
+No existing volume was deleted. No additional Redis container was created. Production Flyway migrations and shared fixture validation were preserved.
+
+### 18.8 Verified Automated Regression
+
+Execution date: 9 December 2026 UTC.
+
+| Suite | Reports | Tests | Passed | Failures | Errors | Skipped |
+|---|---:|---:|---:|---:|---:|---:|
+| Surefire | 107 | 1167 | 1167 | 0 | 0 | 0 |
+| Failsafe | 19 | 202 | 202 | 0 | 0 | 0 |
+| Keycloak listener | 7 | 75 | 75 | 0 | 0 | 0 |
+| Total | 133 | 1444 | 1444 | 0 | 0 | 0 |
+
+Application UIT execution time: 2 minutes 8 seconds.
+
+Keycloak listener build time: 23.372 seconds.
+
+Application Maven build, listener Maven build and application XML test report validation succeeded.
+
+P5 integration reports confirmed:
+
+- `BankAccountPersistenceIT`
+- `BankAccountMaintenanceServiceIT`
+- `CompanyAccountLinkListingIT`
+
+The previous combined regression baseline was 905 tests. The current verified regression contains 539 additional tests.
+
+The proposed shared minimum thresholds are 1167 Surefire tests and 202 Failsafe tests. Threshold changes require developer coordination.
+
+### 18.9 Live API and Database Verification
+
+Nineteen account-link API scenarios were reported completed.
+
+Verified database evidence includes:
+
+- Successful account link creation.
+- Duplicate link prevention.
+- Historical link withdrawal.
+- Relinking with a new UUID.
+- Preservation of the source account's lifecycle state.
+- Three retained successful command receipts.
+- Three successful creation audits.
+- One successful withdrawal audit.
+- Correct before and after audit snapshots.
+- Authenticated cross-company rejection with HTTP 404.
+- Independent sanitized denial audit with RESOURCE_NOT_FOUND.
+
+An earlier HTTP 401 prevented the ownership validation from executing. Authentication was restored and the cross-company request was successfully retested.
+
+### 18.10 Outstanding Requirements and Technical Review
+
+The following items remain outstanding:
+
+- P5 final staged source and seed-script review.
+- Shared regression threshold coordination.
+- Fresh-environment GitHub Actions verification.
+- Developer 2 peer review and approval.
+- Cross-module locking-order review before downstream entitlement mutations.
+- Historical idempotent response semantics following withdrawal or relinking.
+- Joint review of company relationship eligibility rules.
+- Account assignment and entitlement enforcement.
+- Production core banking integration.
+- Existing Bank Administration API alignment.
+- Remaining session lifecycle, timeout and identity-provider security verification.
+- Retirement of obsolete integration Compose configurations.
+
+Successful local regression does not establish production security approval or complete Release 1.0 acceptance.
+
+### 18.11 Git and Handover Status
+
+- Current branch: `feature/account-management`.
+- Current integrated baseline: `b6ccdfb`.
+- P5 implementation commit: Pending.
+- P5 pull request: Pending.
+- Fresh-environment CI: Pending.
+- Detailed P5 development report: To be completed and retained locally.
+- Existing P4 and P5 backup stashes: Preserve.
+
+Only approved P5 implementation, test and synchronization files should be committed.
+
+Unrelated Docker files, local handover documents and copies of requirements documents require separate review.
+
+### 18.12 Next Steps
+
+1. Complete staging of all P5 production and test classes.
+2. Review the complete staged changes and synthetic account inventory seed script.
+3. Coordinate the new UIT regression baseline with Developer 2.
+4. Complete the consolidated P5 development report.
+5. Commit and push the approved feature changes.
+6. Open a pull request targeting dev.
+7. Obtain successful fresh-environment CI and Developer 2 approval.
+8. Merge through the approved GitHub workflow.
+9. Synchronize both developers before the next approved development task.
+
+**Local Status: COMPLETED AND VERIFIED — 1,444 tests passed.**
+
+**Overall Integration Status: PARTIALLY COMPLETED — final review, CI and merge pending.**
