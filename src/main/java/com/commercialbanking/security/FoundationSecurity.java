@@ -633,55 +633,254 @@ public class FoundationSecurity {
 
                 .authorizeHttpRequests(access -> access
 
-                        // Public infrastructure health checks.
+                        // ==================================================
+                        // PUBLIC INFRASTRUCTURE ENDPOINTS
+                        // ==================================================
+
                         .requestMatchers(
                                 "/actuator/health",
                                 "/actuator/health/liveness",
                                 "/actuator/health/readiness"
                         ).permitAll()
 
+
+                        // ==================================================
+                        // A01: AUTHENTICATION AND SESSION MANAGEMENT
+                        // ==================================================
+
                         /*
-                         * Preserve Developer 2's logout endpoint.
-                         *
-                         * Both trusted identity realms can
-                         * terminate their own authenticated session.
+                         * Both trusted identity realms may terminate
+                         * their own authenticated session.
                          */
                         .requestMatchers(
                                 HttpMethod.DELETE,
                                 "/api/v1/auth/session"
                         ).authenticated()
 
+
+                        // ==================================================
+                        // LEGACY BANK ADMINISTRATION
+                        // ==================================================
+
                         /*
-                         * Preserve the existing Bank Administration
-                         * endpoints until their versioned API
-                         * migration is completed.
+                         * Preserve existing Bank Administration endpoints
+                         * until migration to the versioned API is completed.
+                         *
+                         * Existing endpoints include bank profile retrieval
+                         * and company registration.
                          */
                         .requestMatchers(
                                 "/api/bank/**"
                         ).access(bankStaffOnly)
 
-                        // A02: List account products.
+
+                        // ==================================================
+                        // A02: ACCOUNT PRODUCT MANAGEMENT
+                        // ==================================================
+
+                        // List account products.
                         .requestMatchers(
                                 HttpMethod.GET,
                                 "/api/v1/bank/account-types"
                         ).access(bankStaffOnly)
 
-                        // A02: Create an account product.
+                        // Create a new account product.
                         .requestMatchers(
                                 HttpMethod.POST,
                                 "/api/v1/bank/account-types"
                         ).access(bankStaffOnly)
 
-                        // A02: Rename or retire an account product.
+                        /*
+                         * Rename or retire an existing account product.
+                         *
+                         * Application service independently validates
+                         * ownership, lifecycle and expected version.
+                         */
                         .requestMatchers(
                                 HttpMethod.PATCH,
                                 "/api/v1/bank/account-types/{type}"
                         ).access(bankStaffOnly)
 
+
+                        // ==================================================
+                        // A04: BANK ACCOUNT INVENTORY
+                        // ==================================================
+
                         /*
-                         * A11: Company user listing and member detail.
-                         * Only company identities may access these routes.
-                         * Services independently enforce administrator authority and tenant isolation.
+                         * List existing source bank accounts.
+                         *
+                         * BankAccountInventoryService independently
+                         * validates local administrator authority
+                         * and authorized bank scope.
+                         */
+                        .requestMatchers(
+                                HttpMethod.GET,
+                                "/api/v1/bank/accounts"
+                        ).access(bankStaffOnly)
+
+                        /*
+                         * Maintain existing source bank accounts.
+                         *
+                         * Source account creation and deletion
+                         * remain prohibited.
+                         */
+                        .requestMatchers(
+                                HttpMethod.PATCH,
+                                "/api/v1/bank/accounts/{accountId}"
+                        ).access(bankStaffOnly)
+
+
+                        // ==================================================
+                        // A04: COMPANY ACCOUNT LINK MANAGEMENT
+                        // ==================================================
+
+                        /*
+                         * List digital account links belonging
+                         * to a registered company.
+                         */
+                        .requestMatchers(
+                                HttpMethod.GET,
+                                "/api/v1/bank/companies/{companyId}/links"
+                        ).access(bankStaffOnly)
+
+                        /*
+                         * Link an existing source bank account
+                         * to an authorized company.
+                         *
+                         * Application service independently validates
+                         * customer ownership, relationship eligibility
+                         * and command receipt requirements.
+                         */
+                        .requestMatchers(
+                                HttpMethod.POST,
+                                "/api/v1/bank/companies/{companyId}/links"
+                        ).access(bankStaffOnly)
+
+                        /*
+                         * Permanently withdraw a digital account link.
+                         *
+                         * Current administrator authority, ownership
+                         * and optimistic concurrency are validated
+                         * inside the business transaction.
+                         */
+                        .requestMatchers(
+                                HttpMethod.PATCH,
+                                "/api/v1/bank/companies/{companyId}/links/{linkId}"
+                        ).access(bankStaffOnly)
+
+
+                        // ==================================================
+                        // A05: BANK SERVICE CATALOG MANAGEMENT
+                        // ==================================================
+
+                        /*
+                         * List bank-owned service definitions.
+                         *
+                         * BankServiceCatalogService independently
+                         * validates active local Bank Admin authority
+                         * and bank scope.
+                         */
+                        .requestMatchers(
+                                HttpMethod.GET,
+                                "/api/v1/bank/services"
+                        ).access(bankStaffOnly)
+
+                        /*
+                         * Create a bank-owned service definition.
+                         *
+                         * Current administrator authority, approved
+                         * service actions, command receipts and mandatory
+                         * audit logging are enforced by the application.
+                         */
+                        .requestMatchers(
+                                HttpMethod.POST,
+                                "/api/v1/bank/services"
+                        ).access(bankStaffOnly)
+
+                        /*
+                         * Maintain or retire a bank service.
+                         *
+                         * Application service independently validates
+                         * ownership, lifecycle and expected version.
+                         */
+                        .requestMatchers(
+                                HttpMethod.PATCH,
+                                "/api/v1/bank/services/{serviceId}"
+                        ).access(bankStaffOnly)
+
+
+                        // ==================================================
+                        // A05: PRODUCT-SERVICE COMPATIBILITY
+                        // ==================================================
+
+                        /*
+                         * Configure whether an account product
+                         * supports a particular bank service.
+                         *
+                         * ProductServiceCompatibilityService validates
+                         * administrator authority, parent ownership,
+                         * lifecycle, conditional resource versions
+                         * and transactional auditing.
+                         */
+                        .requestMatchers(
+                                HttpMethod.PUT,
+                                "/api/v1/bank/account-types/{typeId}/services/{serviceId}"
+                        ).access(bankStaffOnly)
+
+
+                                // ==================================================
+// A05: COMPANY SERVICE PROVISIONING
+// ==================================================
+
+/*
+ * List company service provisioning associations.
+ *
+ * The application service independently validates
+ * current Bank Admin authority and company ownership.
+ */
+                                .requestMatchers(
+                                        HttpMethod.GET,
+                                        "/api/v1/bank/companies/{companyId}/services"
+                                ).access(bankStaffOnly)
+
+                            /*
+                             * Create a company service provisioning association.
+                             *
+                             * The application service enforces current authority,
+                             * tenant ownership, parent lifecycle, command receipts
+                             * and mandatory transactional auditing.
+                             */
+                                .requestMatchers(
+                                        HttpMethod.POST,
+                                        "/api/v1/bank/companies/{companyId}/services"
+                                ).access(bankStaffOnly)
+
+                                /*
+                                 * Suspend or restore an existing provisioning association.
+                                 *
+                                 * The application service validates ownership,
+                                 * expected resource version, lifecycle transitions,
+                                 * restoration prerequisites and mandatory auditing.
+                                 *
+                                 * Restoration must not automatically revive stale grants.
+                                 */
+                                .requestMatchers(
+                                        HttpMethod.PATCH,
+                                        "/api/v1/bank/companies/{companyId}/services/{provisioningId}"
+                                ).access(bankStaffOnly)
+
+                        // ==================================================
+                        // A11: COMPANY USER MANAGEMENT — DEVELOPER 2
+                        // ==================================================
+
+                        /*
+                         * Company user listing and member detail.
+                         *
+                         * Only authenticated company identities
+                         * may access these routes.
+                         *
+                         * Application services independently enforce
+                         * administrator authority and tenant isolation.
                          */
                         .requestMatchers(
                                 HttpMethod.GET,
@@ -690,134 +889,70 @@ public class FoundationSecurity {
                         ).access(companyOnly)
 
                         /*
-                         * A11: Company user creation.
-                         * The service enforces administrator authority, company scope,
-                         * validation, idempotency and transactional success auditing.
+                         * Company user creation.
+                         *
+                         * Preserve Developer 2's existing authority,
+                         * tenant scope, validation, idempotency
+                         * and transactional auditing requirements.
                          */
                         .requestMatchers(
                                 HttpMethod.POST,
                                 "/api/v1/company/users"
                         ).access(companyOnly)
 
+                                /*
+                                 * A11: Company member invitation issuance and replacement.
+                                 *
+                                 * Only authenticated company realm identities may access
+                                 * this endpoint.
+                                 *
+                                 * InvitationService independently enforces protected
+                                 * primary administrator authority, tenant isolation,
+                                 * member eligibility and idempotency.
+                                 */
+                                .requestMatchers(
+                                        HttpMethod.POST,
+                                        "/api/v1/company/users/{id}/invitations"
+                                ).access(companyOnly)
+
                         /*
-                         * A11 - Company member invitation issuance and replacement.
+                         * Company user contact profile maintenance.
                          *
-                         * Only authenticated company realm identities may access
-                         * this endpoint.
+                         * Preserve the existing feature flag.
                          *
-                         * InvitationService independently enforces protected
-                         * primary administrator authority, tenant isolation,
-                         * member eligibility and idempotency.
-                         */
-                        .requestMatchers(
-                                HttpMethod.POST,
-                                "/api/v1/company/users/{id}/invitations"
-                        ).access(companyOnly)
-                        /*
-                         * A11 - Company user contact profile maintenance.
-                         *
-                         * The endpoint remains disabled until the feature flag
-                         * is explicitly enabled.
-                         *
-                         * When enabled, only authenticated company realm
-                         * identities may access the endpoint.
-                         *
-                         * ProfileService independently validates administrator
-                         * authority, tenant scope and business rules.
+                         * When enabled, ProfileService independently
+                         * validates administrator authority,
+                         * tenant scope and business rules.
                          */
                         .requestMatchers(
                                 HttpMethod.PATCH,
                                 "/api/v1/company/users/{id}"
                         ).access((authentication, context) -> {
 
-                            // Deny access while profile maintenance is disabled.
+                            // Deny profile updates while disabled.
                             if (!profilePatchEnabled) {
                                 return new AuthorizationDecision(false);
                             }
 
-                            // Reuse the existing company realm authorization.
+                            // Preserve company realm authorization.
                             return companyOnly.authorize(
                                     authentication,
                                     context
                             );
                         })
 
-                        /*
-                         * A04: List existing source bank accounts.
-                         *
-                         * Restrict inventory retrieval to authenticated Bank Staff.
-                         *
-                         * Local Bank Admin authority and authorized bank scope
-                         * are independently verified by BankAccountInventoryService
-                         * through the existing BankScopePolicy.
-                         */
-                        .requestMatchers(
-                                HttpMethod.GET,
-                                "/api/v1/bank/accounts"
-                        ).access(bankStaffOnly)
+
+                        // ==================================================
+                        // DEFAULT-DENY SECURITY POLICY
+                        // ==================================================
 
                         /*
-                         * A04: Maintain existing source bank accounts.
+                         * All endpoints that have not been explicitly
+                         * authorized remain inaccessible.
                          *
-                         * Restrict account metadata and lifecycle maintenance
-                         * to authenticated Bank Staff.
-                         *
-                         * JWT validation, MFA and session enforcement are
-                         * performed by the existing authentication infrastructure.
-                         *
-                         * Active local Bank Admin authority and bank scope
-                         * are independently verified by the maintenance service
-                         * inside the business transaction.
-                         *
-                         * Source account creation and deletion remain prohibited.
+                         * Never expose unfinished APIs by introducing
+                         * unrestricted versioned bank or company matchers.
                          */
-                        .requestMatchers(
-                                HttpMethod.PATCH,
-                                "/api/v1/bank/accounts/{accountId}"
-                        ).access(bankStaffOnly)
-
-                        /*
-                         * A04: List a registered company's digital account links.
-                         *
-                         * Only authenticated Bank Staff may access this endpoint.
-                         *
-                         * Local Bank Admin authority and company ownership
-                         * within the authorized bank are independently verified
-                         * by CompanyAccountLinkListService.
-                         *
-                         * This matcher authorizes GET only. Creation and withdrawal
-                         * are covered by separate method-specific matchers below.
-                         */
-                        .requestMatchers(
-                                HttpMethod.GET,
-                                "/api/v1/bank/companies/{companyId}/links"
-                        ).access(bankStaffOnly)
-
-                        /*
-                         * A04: Create a digital link to an existing bank account.
-                         *
-                         * Route access is restricted to bank-staff identities.
-                         * Current administrator authority, customer ownership,
-                         * relationship eligibility and retry safety are enforced
-                         * independently by the application service.
-                         */
-                        .requestMatchers(
-                                HttpMethod.POST,
-                                "/api/v1/bank/companies/{companyId}/links"
-                        ).access(bankStaffOnly)
-                        /*
-                         * A04: Permanent digital account link withdrawal.
-                         *
-                         * Only authenticated bank-staff identities may access
-                         * this route. The application service independently
-                         * verifies current Bank Admin authority, tenant scope,
-                         * account ownership and expected resource version.
-                         */
-                        .requestMatchers(
-                                HttpMethod.PATCH,
-                                "/api/v1/bank/companies/{companyId}/links/{linkId}"
-                        ).access(bankStaffOnly)
-                        // All routes not explicitly authorized above remain denied.
                         .anyRequest().denyAll()
                 )
 

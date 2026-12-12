@@ -1632,3 +1632,48 @@ Unrelated Docker files, local handover documents and copies of requirements docu
 **Local Status: COMPLETED AND VERIFIED — 1,444 tests passed.**
 
 **Overall Integration Status: PARTIALLY COMPLETED — final review, CI and merge pending.**
+
+## 19. Developer 1 — P6.7.10B synchronization (12 December 2026)
+
+This checkpoint supersedes earlier pending P5 integration statements, without rewriting historical records. P5 merged through PR #12 (`4f84ba6`). Snapshot HEAD is `30354bb` on `feature/service-management`, tracking its local remote-tracking reference. The commit contains 134 files, 43,969 insertions and 98 deletions. The stored `origin/dev` is `9f17d3c` (PR #13, D2.4 invitation issuance/replacement; `0775efe`, `3746350`). No live fetch or integration with that baseline was performed here. Feature push was previously reported; current remote state is not independently verified.
+
+### Scope and requirements
+
+P6–P6.7 implement bank service catalog creation/listing/maintenance, fixed service-action policy, product compatibility and withdrawal, and company provisioning creation/listing/suspension/restoration. SRS FR-007 (Non-payment catalog), FR-008 (Company provisioning) and FR-009 (Account eligibility) apply; architecture Figure 9 links BR-007–009, UC-004 and AT-007–009. FR-009 is partial: compatibility withdrawal is implemented, but P6.8 account eligibility and downstream effective authorization remain outstanding. Do not mark acceptance tests or Release 1.0 complete. Payment execution is excluded.
+
+### Implemented API surface (controller inspection)
+
+| Method | Route | Concurrency / command control |
+|---|---|---|
+| GET | `/api/v1/bank/services` | Catalog listing |
+| POST | `/api/v1/bank/services` | Idempotency-Key; version ETag |
+| PATCH | `/api/v1/bank/services/{serviceId}` | Strong If-Match; version ETag |
+| PUT | `/api/v1/bank/account-types/{typeId}/services/{serviceId}` | If-None-Match: * for creation; strong If-Match for maintenance |
+| GET | `/api/v1/bank/companies/{companyId}/services` | Company-scoped listing |
+| POST | `/api/v1/bank/companies/{companyId}/services` | Idempotency-Key; version ETag |
+| PATCH | `/api/v1/bank/companies/{companyId}/services/{provisioningId}` | Strong If-Match; version ETag |
+
+Company maintenance controller documents 428 for missing If-Match and 400 for malformed If-Match. Preserve strict request/header validation and bank/tenant authorization. This is an endpoint inventory, not a replacement for the full DTO/error contract.
+
+### Security, shared infrastructure and database
+
+`FoundationSecurity` contains explicit route matchers for all seven method/route combinations. `CompanyProvisioningFacade.existsCompany` and `lockCompany` provide shared company access; `lockCompany` uses MANDATORY transaction propagation and `CompanyRepository` uses PESSIMISTIC_WRITE. `AccountProductLockFacade.lockProduct` also requires an existing transaction. `AuditPort` / `AuditWriter` expose bank-service creation/maintenance, product-service change and company-service creation/maintenance success operations; writer methods use MANDATORY propagation. `AuditLogRepository` includes corresponding inserts and eligibility withdrawal. Company creation service scopes receipts to authorized bank/company/actor and checks authorization before receipt access. Preserve shared interfaces when integrating D2.4.
+
+Company provisioning starts at epoch 1; suspension advances epoch, restoration preserves it. Product compatibility restoration does not automatically restore eligibility. Version and epoch are distinct. V1/V2 are the existing migrations; no new migration is present. V1 enforces bank-scoped service-code uniqueness, product/service and company/service pair uniqueness, composite bank foreign keys, positive versions/epochs, company status ENABLED/SUSPENDED and bank service ACTIVE/RETIRED. Command receipts enforce 32-byte key/body digests, successful HTTP status and scoped unique indexes. No schema changes authorized here.
+
+### Evidence and limits
+
+Retained XML independently counted: Surefire 153 reports / 1,940 tests; Failsafe 23 / 305; application total 2,245; separate Keycloak listener 7 / 75; combined 183 reports / 2,320 tests, zero failures/errors/skips. Failsafe summary confirms 305 completed and zero errors/failures/skips. Reported application duration 2:22. No tests rerun, no targeted-test double counting, no claim of regression after D2.4 integration.
+
+Previously reported runtime evidence (not independently replayed): 40 Postman cases passed; final provisioning ENABLED, version 7, epoch 4; seven successful lifecycle audits; one creation receipt verified before final restoration (201, 32-byte key/body digests), one unique association. Additional suspension reconciled using correlation ID and database audit, then restored; original intention unknown. Historical creation replay after later state changes and independent denial audit remain to be evidenced.
+
+### Open review and integration gates
+
+- P6.8 account eligibility is not implemented as an approved completed task; coordinate downstream entitlement enforcement with Developer 3 and preserve Developer 2 invitation/user ownership.
+- Review duplicate `ProductServiceCompatibilityPolicy.java` in main and test source trees (potential class shadowing); no fix made. Review minimal bankingservice package descriptor and module boundaries.
+- Complete full DTO/error mapping, cross-module lock-order and denial-audit review; verify historical receipt replay behavior.
+- Integrate latest dev only with authorization, then run targeted tests, full UIT/regression, fresh-environment CI and peer review. No production readiness claim.
+- Missing standalone BACKEND_DEVELOPER_GUIDELINES.md confirmed by technical lead; use project instructions and existing approved documents for this task. Standalone DEVELOPMENT_PROGRESS, API_REFERENCE, REQUIREMENTS_TRACEABILITY, ARCHITECTURE_DECISIONS, DATABASE_REFERENCE, OPEN_QUESTIONS and allocation/integration documents were not found in docs; this checkpoint consolidates available evidence without creating duplicates.
+- Snapshot tracked files appear modified under default Linux Git settings; read-only `git -c core.autocrlf=true diff --ignore-space-at-eol --name-only` was empty before documentation edits. No normalization or Git configuration mutation performed. Preserve untracked local files and stashes.
+
+**Status:** P6.7 implementation committed; retained local regression verified. Integration and full acceptance pending. P6.7.10B documentation checkpoint prepared from snapshot only.

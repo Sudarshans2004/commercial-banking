@@ -1,12 +1,18 @@
 package com.commercialbanking.audit.application;
+
 import com.commercialbanking.audit.api.AccountTypeCreatedAudit;
 import com.commercialbanking.audit.api.AccountTypeMaintainedAudit;
 import com.commercialbanking.audit.api.AuditPort;
 import com.commercialbanking.audit.api.BankAccountMaintainedAudit;
+import com.commercialbanking.audit.api.BankServiceCreatedAudit;
+import com.commercialbanking.audit.api.BankServiceMaintainedAudit;
 import com.commercialbanking.audit.api.CompanyAccountLinkCreatedAudit;
 import com.commercialbanking.audit.api.CompanyAccountLinkEndedAudit;
+import com.commercialbanking.audit.api.CompanyServiceCreatedAudit;
+import com.commercialbanking.audit.api.CompanyServiceMaintainedAudit;
 import com.commercialbanking.audit.api.CompanyUserCreatedAudit;
 import com.commercialbanking.audit.api.InvitationAudit;
+import com.commercialbanking.audit.api.ProductServiceChangedAudit;
 import com.commercialbanking.audit.api.ProfileAudit;
 import com.commercialbanking.audit.infrastructure.persistence.AuditLogRepository;
 
@@ -305,6 +311,210 @@ public class AuditWriter implements AuditPort {
         // Do not log sensitive audit evidence or business reasons.
         log.debug(
                 "Company account link withdrawal audit inserted "
+                        + "into current transaction"
+        );
+    }
+
+    /**
+     * Records successful creation of a bank-owned service.
+     *
+     * Requires the caller's existing business transaction.
+     *
+     * Database exceptions must propagate so that the
+     * service, permission mappings and command receipt
+     * cannot commit without their required success audit.
+     */
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void appendBankServiceCreationSuccess(
+            BankServiceCreatedAudit event
+    ) {
+
+        Objects.requireNonNull(
+                event,
+                "Bank service creation audit event is required"
+        );
+
+        // Generate the audit identifier on the server.
+        auditLogRepository.insertBankServiceCreated(
+                UUID.randomUUID(),
+                event
+        );
+
+        // Insertion is not proof of transaction commit.
+        // Do not log audit reasons or sensitive request data.
+        log.debug(
+                "Bank service creation audit inserted "
+                        + "into current transaction"
+        );
+    }
+
+    /**
+     * Appends successful service maintenance evidence.
+     *
+     * Requires an existing business transaction.
+     *
+     * An audit persistence failure must propagate and
+     * roll back the associated service mutation.
+     */
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void appendBankServiceMaintenanceSuccess(
+            BankServiceMaintainedAudit event
+    ) {
+
+        Objects.requireNonNull(
+                event,
+                "Bank service maintenance audit is required"
+        );
+
+        // Generate the audit identifier on the server.
+        auditLogRepository.insertBankServiceMaintained(
+                UUID.randomUUID(),
+                event
+        );
+
+        // Do not log audit reasons or sensitive request data.
+        // Successful insertion does not yet mean commit.
+        log.debug(
+                "Bank service maintenance audit inserted "
+                        + "into current transaction"
+        );
+    }
+
+    /**
+     * Appends successful compatibility mutation evidence
+     * and individually scoped eligibility withdrawal audits.
+     *
+     * Requirements:
+     * FR-028 - Restoration review.
+     * FR-038 - Transactional audit integrity.
+     *
+     * The compatibility change, downstream eligibility
+     * withdrawals and all audit records must commit together.
+     *
+     * An audit failure must propagate to the enclosing
+     * business transaction.
+     */
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void appendProductServiceChangeSuccess(
+            ProductServiceChangedAudit event
+    ) {
+
+        Objects.requireNonNull(
+                event,
+                "Product-service compatibility audit is required"
+        );
+
+        /*
+         * 1. Append the bank-scoped compatibility audit.
+         *
+         * Each audit record receives its own internally
+         * generated immutable identity.
+         */
+        auditLogRepository.insertProductServiceChanged(
+
+                UUID.randomUUID(),
+
+                event
+        );
+
+        /*
+         * 2. Append individually scoped eligibility audits.
+         *
+         * All affected companies retain their own tenant
+         * scope while sharing the original actor, reason,
+         * timestamp and correlation ID.
+         */
+        for (var eligibility : event.affectedEligibility()) {
+
+            auditLogRepository.insertEligibilityWithdrawn(
+
+                    UUID.randomUUID(),
+
+                    event,
+
+                    eligibility
+            );
+        }
+
+        /*
+         * Successful insertion is not yet a successful commit.
+         *
+         * Do not log business reasons, sensitive identifiers
+         * or full before/after audit snapshots.
+         */
+        log.debug(
+                "Product-service compatibility audit evidence "
+                        + "inserted into current transaction"
+        );
+    }
+
+    /**
+     * Records successful company service provisioning.
+     *
+     * Requires the caller's existing business transaction.
+     *
+     * Audit failures must propagate so the provisioning
+     * association and command receipt cannot commit
+     * without their required success audit.
+     */
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void appendCompanyServiceCreationSuccess(
+            CompanyServiceCreatedAudit event
+    ) {
+
+        Objects.requireNonNull(
+                event,
+                "Company service creation audit event is required"
+        );
+
+        // Generate the immutable audit identifier server-side.
+        auditLogRepository.insertCompanyServiceCreated(
+                UUID.randomUUID(),
+                event
+        );
+
+        /*
+         * Successful insertion does not yet mean the enclosing
+         * transaction has committed.
+         *
+         * Do not log sensitive request data or audit reasons.
+         */
+        log.debug(
+                "Company service creation audit inserted "
+                        + "into current transaction"
+        );
+    }
+
+    /**
+     * Records a successful company service suspension
+     * or restoration within the existing transaction.
+     *
+     * Never commit the success audit independently
+     * of the associated lifecycle change.
+     */
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void appendCompanyServiceMaintenanceSuccess(
+            CompanyServiceMaintainedAudit event
+    ) {
+
+        Objects.requireNonNull(
+                event,
+                "Company service maintenance audit is required"
+        );
+
+        auditLogRepository.insertCompanyServiceMaintained(
+                UUID.randomUUID(),
+                event
+        );
+
+        // Insertion is not proof of transaction commit.
+        log.debug(
+                "Company service maintenance audit inserted "
                         + "into current transaction"
         );
     }

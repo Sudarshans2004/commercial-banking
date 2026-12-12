@@ -9,7 +9,6 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
-
 import org.springframework.stereotype.Repository;
 
 import org.springframework.transaction.annotation.Propagation;
@@ -109,5 +108,15 @@ public interface CompanyRepository
     Optional<Company> lockByIdAndBankId(
             @Param("companyId") UUID companyId,
             @Param("bankId") UUID bankId
+    );
+    /**
+     * Verifies company existence within the authorized bank.
+     *
+     * FR-036: Preserve tenant isolation without loading
+     * or locking the complete Company entity.
+     */
+    boolean existsByIdAndBankId(
+            UUID id,
+            UUID bankId
     );
 }
