@@ -68,4 +68,66 @@ public interface AuditPort {
     void appendCompanyAccountLinkEndSuccess(
             CompanyAccountLinkEndedAudit event
     );
+    /**
+     * Appends successful bank service creation evidence.
+     *
+     * The service definition, permission associations,
+     * success audit and command receipt must commit
+     * within the same business transaction.
+     *
+     * An audit persistence failure must roll back
+     * the associated service creation.
+     *
+     * Requirements: FR-038 and BR-038.
+     */
+    void appendBankServiceCreationSuccess(
+            BankServiceCreatedAudit event
+    );
+    /**
+     * Appends successful bank service maintenance evidence.
+     *
+     * The service mutation and its before/after audit
+     * must commit within the same business transaction.
+     *
+     * Requirements: FR-038 and BR-038.
+     */
+    void appendBankServiceMaintenanceSuccess(
+            BankServiceMaintainedAudit event
+    );
+    /**
+     * Appends successful product-service compatibility
+     * mutation evidence and associated eligibility withdrawals.
+     *
+     * All audit records must participate in the same
+     * transaction as the compatibility mutation.
+     *
+     * Requirements: FR-009, FR-028, FR-038 and BR-038.
+     */
+    void appendProductServiceChangeSuccess(
+            ProductServiceChangedAudit event
+    );
+    /**
+     * Appends successful company service provisioning evidence.
+     *
+     * The provisioning association, success audit and command
+     * receipt must commit within the same business transaction.
+     *
+     * An audit insertion failure must roll back provisioning.
+     *
+     * Requirements: FR-008, FR-038 and FR-041.
+     */
+    void appendCompanyServiceCreationSuccess(
+            CompanyServiceCreatedAudit event
+    );
+    /**
+     * Appends mandatory company service lifecycle evidence
+     * within the enclosing business transaction.
+     *
+     * An audit failure must roll back the lifecycle mutation.
+     *
+     * FR-027, FR-028 and FR-038.
+     */
+    void appendCompanyServiceMaintenanceSuccess(
+            CompanyServiceMaintainedAudit event
+    );
 }

@@ -11,10 +11,17 @@ import com.commercialbanking.audit.api.CompanyUserCreatedAudit;
 import com.commercialbanking.audit.api.ProfileAudit;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
-
+import com.commercialbanking.audit.api.BankServiceCreatedAudit;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.UUID;
+import com.commercialbanking.audit.api.CompanyServiceMaintainedAudit;
+import com.commercialbanking.audit.api.BankServiceMaintainedAudit;
+import com.commercialbanking.audit.api.ProductServiceChangedAudit;
+import com.commercialbanking.audit.api.ProductServiceChangedAudit.EligibilityChange;
+import com.commercialbanking.audit.api.CompanyServiceCreatedAudit;
+
+
 
 /**
  * Append-only persistence repository for audit evidence.
@@ -70,6 +77,321 @@ public class AuditLogRepository {
                 )
             )
             """;
+    /**
+     * Append-only audit statement for bank service creation.
+     *
+     * All dynamic values use parameter binding.
+     * The resulting state contains only permitted metadata.
+     */
+    /**
+     * Append-only audit statement for initial company
+     * service provisioning.
+     *
+     * All dynamic values are bound parameters.
+     *
+     * The audit record contains both the authorized bank
+     * and the company receiving the service.
+     */
+    private static final String INSERT_COMPANY_SERVICE_CREATED = """
+        INSERT INTO public.audit_log (
+            id,
+            bank_id,
+            company_id,
+            actor_ref,
+            event_at,
+            action,
+            target_type,
+            target_ref,
+            outcome,
+            reason,
+            correlation_id,
+            hold_ref,
+            before_state,
+            after_state
+        )
+        VALUES (
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            'COMPANY_SERVICE.CREATE',
+            'COMPANY_SERVICE',
+            ?,
+            'SUCCESS',
+            ?,
+            ?,
+            NULL,
+            NULL,
+            jsonb_build_object(
+                'serviceId', CAST(? AS text),
+                'status', CAST(? AS text),
+                'version', CAST(? AS bigint),
+                'epoch', CAST(? AS bigint)
+            )
+        )
+        """;
+    /**
+     * Append-only company service lifecycle evidence.
+     *
+     * Both tenant identifiers and both persisted states
+     * are captured using bound SQL parameters.
+     */
+    private static final String INSERT_COMPANY_SERVICE_MAINTAINED = """
+        INSERT INTO public.audit_log (
+            id,
+            bank_id,
+            company_id,
+            actor_ref,
+            event_at,
+            action,
+            target_type,
+            target_ref,
+            outcome,
+            reason,
+            correlation_id,
+            hold_ref,
+            before_state,
+            after_state
+        )
+        VALUES (
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            'COMPANY_SERVICE',
+            ?,
+            'SUCCESS',
+            ?,
+            ?,
+            NULL,
+            jsonb_build_object(
+                'serviceId', CAST(? AS text),
+                'status', CAST(? AS text),
+                'version', CAST(? AS bigint),
+                'epoch', CAST(? AS bigint)
+            ),
+            jsonb_build_object(
+                'serviceId', CAST(? AS text),
+                'status', CAST(? AS text),
+                'version', CAST(? AS bigint),
+                'epoch', CAST(? AS bigint)
+            )
+        )
+        """;
+    private static final String INSERT_BANK_SERVICE_CREATED = """
+        INSERT INTO public.audit_log (
+            id,
+            bank_id,
+            company_id,
+            actor_ref,
+            event_at,
+            action,
+            target_type,
+            target_ref,
+            outcome,
+            reason,
+            correlation_id,
+            hold_ref,
+            before_state,
+            after_state
+        )
+        VALUES (
+            ?,
+            ?,
+            NULL,
+            ?,
+            ?,
+            'BANK_SERVICE.CREATE',
+            'BANK_SERVICE',
+            ?,
+            'SUCCESS',
+            ?,
+            ?,
+            NULL,
+            NULL,
+            jsonb_build_object(
+                'serviceCode', CAST(? AS text),
+                'displayName', CAST(? AS text),
+                'scope', CAST(? AS text),
+                'permissions', to_jsonb(
+                    string_to_array(CAST(? AS text), ',')
+                ),
+                'status', CAST('ACTIVE' AS text),
+                'version', CAST(? AS bigint),
+                'epoch', CAST(? AS bigint)
+            )
+        )
+        """;
+
+    /**
+     * Append-only audit statement for successful
+     * bank service maintenance or retirement.
+     *
+     * Explicitly records previous and resulting state.
+     * All dynamic values use SQL parameter binding.
+     */
+    private static final String INSERT_BANK_SERVICE_MAINTAINED = """
+        INSERT INTO public.audit_log (
+            id,
+            bank_id,
+            company_id,
+            actor_ref,
+            event_at,
+            action,
+            target_type,
+            target_ref,
+            outcome,
+            reason,
+            correlation_id,
+            hold_ref,
+            before_state,
+            after_state
+        )
+        VALUES (
+            ?,
+            ?,
+            NULL,
+            ?,
+            ?,
+            ?,
+            'BANK_SERVICE',
+            ?,
+            'SUCCESS',
+            ?,
+            ?,
+            NULL,
+            jsonb_build_object(
+                'displayName', CAST(? AS text),
+                'status', CAST(? AS text),
+                'version', CAST(? AS bigint),
+                'epoch', CAST(? AS bigint)
+            ),
+            jsonb_build_object(
+                'displayName', CAST(? AS text),
+                'status', CAST(? AS text),
+                'version', CAST(? AS bigint),
+                'epoch', CAST(? AS bigint)
+            )
+        )
+        """;
+    /**
+     * Inserts immutable bank-scoped compatibility evidence.
+     *
+     * Creation has no before-state.
+     *
+     * Existing compatibility changes contain the previous
+     * and resulting supported values and resource versions.
+     *
+     * All dynamic values are bound as SQL parameters.
+     */
+    private static final String INSERT_PRODUCT_SERVICE_CHANGED = """
+        INSERT INTO public.audit_log (
+            id,
+            bank_id,
+            company_id,
+            actor_ref,
+            event_at,
+            action,
+            target_type,
+            target_ref,
+            outcome,
+            reason,
+            correlation_id,
+            hold_ref,
+            before_state,
+            after_state
+        )
+        VALUES (
+            ?,
+            ?,
+            NULL,
+            ?,
+            ?,
+            ?,
+            'PRODUCT_SERVICE',
+            ?,
+            'SUCCESS',
+            ?,
+            ?,
+            NULL,
+
+            CASE
+                WHEN CAST(? AS boolean)
+                THEN NULL::jsonb
+                ELSE jsonb_build_object(
+                    'accountTypeId', CAST(? AS text),
+                    'serviceId', CAST(? AS text),
+                    'supported', CAST(? AS boolean),
+                    'version', CAST(? AS bigint)
+                )
+            END,
+
+            jsonb_build_object(
+                'accountTypeId', CAST(? AS text),
+                'serviceId', CAST(? AS text),
+                'supported', CAST(? AS boolean),
+                'version', CAST(? AS bigint),
+                'affectedEligibilityCount', CAST(? AS integer)
+            )
+        )
+        """;
+    /**
+     * Appends an individual company-scoped eligibility
+     * withdrawal event.
+     *
+     * Historical user service permissions remain unchanged.
+     *
+     * The audit snapshot records the exact eligibility
+     * generation that was invalidated.
+     */
+    private static final String INSERT_ELIGIBILITY_WITHDRAWN = """
+        INSERT INTO public.audit_log (
+            id,
+            bank_id,
+            company_id,
+            actor_ref,
+            event_at,
+            action,
+            target_type,
+            target_ref,
+            outcome,
+            reason,
+            correlation_id,
+            hold_ref,
+            before_state,
+            after_state
+        )
+        VALUES (
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            'ACCOUNT_ELIGIBILITY.WITHDRAW',
+            'ACCOUNT_ELIGIBILITY',
+            ?,
+            'SUCCESS',
+            ?,
+            ?,
+            NULL,
+
+            jsonb_build_object(
+                'status', 'ELIGIBLE',
+                'version', CAST(? AS bigint),
+                'epoch', CAST(? AS bigint)
+            ),
+
+            jsonb_build_object(
+                'status', 'INELIGIBLE',
+                'version', CAST(? AS bigint),
+                'epoch', CAST(? AS bigint),
+                'compatibilityId', CAST(? AS text)
+            )
+        )
+        """;
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -878,6 +1200,373 @@ public class AuditLogRepository {
 
             throw new IllegalStateException(
                     "Company user profile maintenance audit insertion failed"
+            );
+        }
+    }
+    /**
+     * Inserts one immutable success audit record.
+     *
+     * Uses the same Spring-managed DataSource as the
+     * enclosing service creation transaction.
+     *
+     * No independent transaction or manual commit.
+     */
+    public void insertBankServiceCreated(
+            UUID auditId,
+            BankServiceCreatedAudit event
+    ) {
+
+        int insertedRows = jdbcTemplate.update(
+
+                INSERT_BANK_SERVICE_CREATED,
+
+                auditId,
+                event.bankId(),
+                event.actorRef(),
+                event.eventAt().atOffset(ZoneOffset.UTC),
+                event.serviceId().toString(),
+                event.reason(),
+                event.correlationId(),
+
+                // Explicitly permitted resulting state.
+                event.serviceCode(),
+                event.displayName(),
+                event.scope(),
+
+                // Audit event validation guarantees that
+                // permission codes cannot contain commas.
+                String.join(",", event.permissions()),
+
+                event.version(),
+                event.epoch()
+        );
+
+        // Any unexpected insertion result must prevent
+        // the enclosing business transaction from committing.
+        if (insertedRows != 1) {
+
+            throw new IllegalStateException(
+                    "Unable to append bank service creation audit"
+            );
+        }
+    }
+    /**
+     * Persists before/after bank service audit evidence.
+     *
+     * Participates in the enclosing Spring-managed
+     * business transaction through the existing DataSource.
+     */
+    public void insertBankServiceMaintained(
+            UUID auditId,
+            BankServiceMaintainedAudit event
+    ) {
+
+        int insertedRows = jdbcTemplate.update(
+
+                INSERT_BANK_SERVICE_MAINTAINED,
+
+                auditId,
+                event.bankId(),
+                event.actorRef(),
+                event.eventAt().atOffset(ZoneOffset.UTC),
+                event.action(),
+                event.serviceId().toString(),
+                event.reason(),
+                event.correlationId(),
+
+                // Previous persisted service state.
+                event.before().displayName(),
+                event.before().status(),
+                event.before().version(),
+                event.before().epoch(),
+
+                // Resulting persisted service state.
+                event.after().displayName(),
+                event.after().status(),
+                event.after().version(),
+                event.after().epoch()
+        );
+
+        // Exactly one success audit must be appended.
+        // Never silently ignore an unsuccessful insertion.
+        if (insertedRows != 1) {
+
+            throw new IllegalStateException(
+                    "Bank service maintenance audit insertion failed"
+            );
+        }
+    }
+    /**
+     * Persists a successful bank-owned compatibility
+     * creation, withdrawal or restoration audit.
+     *
+     * Only allowlisted state attributes are included.
+     *
+     * The caller must provide an existing business
+     * transaction through AuditWriter.
+     */
+    public void insertProductServiceChanged(
+
+            UUID auditId,
+
+            ProductServiceChangedAudit event
+
+    ) {
+
+        var before = event.before();
+
+        var after = event.after();
+
+        /*
+         * Before-state is absent for initial creation.
+         *
+         * PostgreSQL receives SQL NULL for the missing
+         * before-state attributes.
+         */
+        Boolean previousSupported =
+                before == null
+                        ? null
+                        : before.supported();
+
+        Long previousVersion =
+                before == null
+                        ? null
+                        : before.version();
+
+        int insertedRows = jdbcTemplate.update(
+
+                INSERT_PRODUCT_SERVICE_CHANGED,
+
+                // Audit identity and authorized bank scope.
+                auditId,
+
+                event.bankId(),
+
+                event.actorRef(),
+
+                event.eventAt()
+                        .atOffset(ZoneOffset.UTC),
+
+                // Controlled action derived from state.
+                event.action(),
+
+                event.compatibilityId().toString(),
+
+                event.reason(),
+
+                event.correlationId(),
+
+                // Determine whether before-state exists.
+                before == null,
+
+                // Previous persisted compatibility state.
+                event.accountTypeId().toString(),
+
+                event.serviceId().toString(),
+
+                previousSupported,
+
+                previousVersion,
+
+                // Resulting persisted compatibility state.
+                event.accountTypeId().toString(),
+
+                event.serviceId().toString(),
+
+                after.supported(),
+
+                after.version(),
+
+                // Number of downstream affected records.
+                event.affectedEligibility().size()
+        );
+
+        /*
+         * Exactly one parent compatibility audit must
+         * be appended successfully.
+         *
+         * Never ignore unexpected persistence results.
+         */
+        if (insertedRows != 1) {
+
+            throw new IllegalStateException(
+                    "Product-service compatibility audit insertion failed"
+            );
+        }
+    }
+    /**
+     * Appends evidence for one account eligibility
+     * withdrawal caused by a compatibility mutation.
+     *
+     * The audit retains the affected company's scope
+     * rather than recording all child evidence at bank level.
+     *
+     * The originating compatibility audit and all child
+     * records share the same correlation ID.
+     */
+    public void insertEligibilityWithdrawn(
+
+            UUID auditId,
+
+            ProductServiceChangedAudit event,
+
+            EligibilityChange eligibility
+
+    ) {
+
+        /*
+         * Defence in depth:
+         *
+         * Only a validated compatibility withdrawal
+         * may produce downstream eligibility audit rows.
+         */
+        if (!"PRODUCT_SERVICE.WITHDRAW".equals(
+                event.action()
+        )) {
+
+            throw new IllegalArgumentException(
+                    "Eligibility audit requires compatibility withdrawal"
+            );
+        }
+
+        int insertedRows = jdbcTemplate.update(
+
+                INSERT_ELIGIBILITY_WITHDRAWN,
+
+                // Audit identity and tenant scope.
+                auditId,
+
+                event.bankId(),
+
+                eligibility.companyId(),
+
+                // Authenticated initiating administrator.
+                event.actorRef(),
+
+                event.eventAt()
+                        .atOffset(ZoneOffset.UTC),
+
+                eligibility.eligibilityId().toString(),
+
+                // Shared operation justification and tracing.
+                event.reason(),
+
+                event.correlationId(),
+
+                // Previous eligibility generations.
+                eligibility.previousVersion(),
+
+                eligibility.previousEpoch(),
+
+                // Resulting eligibility generations.
+                eligibility.currentVersion(),
+
+                eligibility.currentEpoch(),
+
+                // Link to the originating compatibility record.
+                event.compatibilityId().toString()
+        );
+
+        /*
+         * Failure to persist even one child audit must
+         * prevent the entire withdrawal from committing.
+         */
+        if (insertedRows != 1) {
+
+            throw new IllegalStateException(
+                    "Account eligibility withdrawal audit insertion failed"
+            );
+        }
+    }
+    /**
+     * Inserts one successful provisioning lifecycle audit.
+     *
+     * Uses the existing Spring-managed JdbcTemplate and
+     * participates in the application transaction.
+     */
+    public void insertCompanyServiceMaintained(
+            UUID auditId,
+            CompanyServiceMaintainedAudit event
+    ) {
+
+        int insertedRows = jdbcTemplate.update(
+
+                INSERT_COMPANY_SERVICE_MAINTAINED,
+
+                auditId,
+                event.bankId(),
+                event.companyId(),
+                event.actorRef(),
+                event.eventAt().atOffset(ZoneOffset.UTC),
+                event.action(),
+                event.companyServiceId().toString(),
+                event.reason(),
+                event.correlationId(),
+
+                // Previous persisted state.
+                event.serviceId().toString(),
+                event.before().status(),
+                event.before().version(),
+                event.before().epoch(),
+
+                // Resulting persisted state.
+                event.serviceId().toString(),
+                event.after().status(),
+                event.after().version(),
+                event.after().epoch()
+        );
+
+        /*
+         * An unsuccessful mandatory audit insertion
+         * must prevent the lifecycle transaction from committing.
+         */
+        if (insertedRows != 1) {
+
+            throw new IllegalStateException(
+                    "Company service maintenance audit insertion failed"
+            );
+        }
+    }
+    /**
+     * Inserts one successful company provisioning audit.
+     *
+     * Uses the existing Spring-managed JdbcTemplate.
+     * No independent transaction or manual commit.
+     */
+    public void insertCompanyServiceCreated(
+            UUID auditId,
+            CompanyServiceCreatedAudit event
+    ) {
+
+        int insertedRows = jdbcTemplate.update(
+
+                INSERT_COMPANY_SERVICE_CREATED,
+
+                auditId,
+                event.bankId(),
+                event.companyId(),
+                event.actorRef(),
+                event.eventAt().atOffset(ZoneOffset.UTC),
+                event.companyServiceId().toString(),
+                event.reason(),
+                event.correlationId(),
+
+                // Explicitly permitted resulting state.
+                event.serviceId().toString(),
+                event.status(),
+                event.version(),
+                event.epoch()
+        );
+
+
+        /*
+         * An unexpected insertion result is an audit failure.
+         * Propagate the failure to the enclosing transaction.
+         */
+        if (insertedRows != 1) {
+
+            throw new IllegalStateException(
+                    "Unable to append company service creation audit"
             );
         }
     }
