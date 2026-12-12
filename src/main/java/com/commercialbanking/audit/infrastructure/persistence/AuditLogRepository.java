@@ -1579,7 +1579,7 @@ public class AuditLogRepository {
             );
         }
     }
-}
+
 
     /**
      * Inserts append-only audit evidence for successful
